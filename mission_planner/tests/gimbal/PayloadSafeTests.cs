@@ -356,7 +356,7 @@ internal static partial class PayloadTests
         connection.Send = Lost;
         var activation = fixture.Owner.ActAsync("other", "activate");
         WaitCount(connection, 9, 2000, "The activation did not go out");
-        OutputController.BeginTermination();
+        TerminationController.FirstFrameWaits = true;
         // A write that started before can still end.
         Thread.Sleep(50);
         int frames = DirectCount(connection), requests = Volatile.Read(ref connection.Requests);
@@ -364,7 +364,7 @@ internal static partial class PayloadTests
         Check(!SpinWait.SpinUntil(() => DirectCount(connection) != frames || Volatile.Read(ref connection.Requests) != requests, 700),
             "A payload frame went out before the termination: " + Traffic(connection));
         Check(fixture.Owner.Status("servo").Contains("Nothing sent yet"), "The status claimed a Safe: " + fixture.Owner.Status("servo"));
-        connection.Send = Accept; OutputController.EndTermination();
+        connection.Send = Accept; TerminationController.FirstFrameWaits = false;
         Wait(safe); Wait(activation);
         Check(safe.Result.Contains("Safe confirmed") && activation.Result.Contains("Command confirmed"),
             "The payload commands did not go on after the termination: " + safe.Result + " | " + activation.Result);
@@ -376,10 +376,10 @@ internal static partial class PayloadTests
         var fixture = Activated(); int before = fixture.Connection.Commands.Count, checks = 0;
         var activation = fixture.Owner.ActAsync("other", "activate", inputStillCurrent: () =>
         {
-            if (++checks == 2) { OutputController.BeginTermination(); }
+            if (++checks == 2) { TerminationController.FirstFrameWaits = true; }
             return true;
         });
-        Wait(activation); OutputController.EndTermination();
+        Wait(activation); TerminationController.FirstFrameWaits = false;
         Check(checks == 2 && fixture.Connection.Commands.Count == before && activation.Result.Contains("busy"),
             "An activation went before the termination: " + checks + ", " + activation.Result);
         Check(Act(fixture.Owner, "other", "activate").Contains("Command confirmed"), "The termination locked the payload");
@@ -392,9 +392,9 @@ internal static partial class PayloadTests
         connection.Send = command => command.First == 14 ? held.Task : Task.FromResult(true);
         var gimbal = GimbalController.RequestScreenTargetAsync(5, 0, 5);
         WaitCommands(connection, 2, "First gimbal axis");
-        OutputController.BeginTermination();
+        TerminationController.FirstFrameWaits = true;
         try { held.SetResult(true); Wait(gimbal); }
-        finally { OutputController.EndTermination(); }
+        finally { TerminationController.FirstFrameWaits = false; }
         Check(gimbal.Result.Outcome == GimbalRequestOutcome.Unknown && connection.Commands.All(command => command.First != 15),
             "The next gimbal axis went before the termination: " + gimbal.Result.Message);
     }

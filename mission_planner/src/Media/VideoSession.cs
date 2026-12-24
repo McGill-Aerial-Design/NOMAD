@@ -88,13 +88,12 @@ namespace NOMAD.MissionPlanner
         internal bool DetectionEnabled { get { lock (_gate) { return _detectionEnabled; } } }
         internal void ConfigureDetection(bool enabled, string modelProfilePath)
         {
-            string detectorPath = new VisionModelCatalog().DetectorPath(modelProfilePath);
             lock (_gate)
             {
                 CancelLater(_visionCancellation);
                 ++_detectionRevision;
                 _detectionEnabled = enabled;
-                _modelProfilePath = detectorPath;
+                _modelProfilePath = modelProfilePath;
                 _visionError = null;
                 _detectionLoading = false;
                 ClearPendingFrame();
@@ -199,7 +198,8 @@ namespace NOMAD.MissionPlanner
                 if (_state == VideoState.Stopped || _state == VideoState.Stopping || _state == VideoState.Disposed) { return; }
                 ++_generation; ++_detectionRevision; _plainRecovery = true; CancelLater(_visionCancellation); _detectionEnabled = false; _detectionLoading = false;
                 RetireRegion(); ClearPendingFrame(); _pendingTracking = null;
-                ++_depthRevision; _depthEnabled = false; _pendingDepth = null; _depthStatus = _depthError = null;
+                if (_depthEnabled) { _depthStatus = "Depth off: the media worker stopped (" + MediaWorkerHost.LastFailure + ")."; }
+                ++_depthRevision; _depthEnabled = false; _pendingDepth = null; _depthError = null;
                 _workerError = "Media worker stopped (" + MediaWorkerHost.LastFailure + "); detection, tracking and " +
                     "depth are off. Select again after video recovers.";
                 SetVisionError(_workerError);
@@ -269,7 +269,7 @@ namespace NOMAD.MissionPlanner
                             if (display.Completion.IsFaulted) { display.Completion.GetAwaiter().GetResult(); }
                             image = MediaPixels.Own(image, received);
                             if (_trackingAircraft != null) { motionHistory.Capture(received, _trackingProfile); }
-                            var motion = motionHistory.Snapshot(received, _trackingProfile.CameraDelayEstimateMs);
+                            var motion = motionHistory.Snapshot(received, _trackingProfile.PictureDelayMs);
                             bool enabled; string path; long revision;
                             lock (_gate) { enabled = _detectionEnabled; path = _modelProfilePath; revision = _detectionRevision; }
                             frame = new VideoFrame(image, Array.Empty<VideoDetection>(), Interlocked.Increment(ref _sequence),

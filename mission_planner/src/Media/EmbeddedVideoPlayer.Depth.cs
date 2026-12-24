@@ -15,6 +15,8 @@ namespace NOMAD.MissionPlanner
         private static readonly double[] Standoffs = { 15, 30, 60, 100 };
         private TargetFollowController _flightFollow;
         private DepthObstacleScan _lastScan;
+        // The pose of the frame of that scan.
+        private GroundCameraEstimate _lastScanCamera;
         // The last OBSTACLE_DISTANCE_3D points sent, level (forward, right) metres: confirmed obstacles only.
         private List<float[]> _lastSent;
         private VideoDepthSample _lastDepth;
@@ -57,22 +59,32 @@ namespace NOMAD.MissionPlanner
         }
 
         // Every retire or disarm of gimbal tracking ends fly follow; a pause only holds.
-        private void StopFlyFollow(string reason)
+        private void StopFlyFollow(string reason, bool fault = false)
         {
             if (_flightFollow?.Active != true) { return; }
-            _flightFollow.Stop("Fly follow stopped: " + reason);
+            _flightFollow.Stop("Fly follow stopped: " + reason, fault);
             lock (_visionGate) { RecordTrackingEvent("fly-follow-stopped"); }
         }
 
         // Any thread: the hold at the end of a command was written, or is known not to go out. The status bar shows it
-        // also when the frame timer stopped.
+        // also when the frame timer stopped. A closed window has no status bar, so a notification shows it. FlightCommand
+        // gives its own alert when the aircraft can fly on.
         private void QueueCommandEnd() => Dispatcher.BeginInvoke(new Action(() =>
-        { if (!IsDisposed) { Guarded(UpdateVisionStatus); } }));
+        {
+            if (!IsDisposed) { Guarded(UpdateVisionStatus); return; }
+            Guard.Try("Flight command notice", () =>
+            {
+                NotificationService.Shared?.ShowFailure("Flight command of a closed window", "NOMAD command ended",
+                    _goToLast ? _goTo.Status : _flightFollow.Status, NotificationSeverity.Info, NotificationCategory.Link);
+            }, Guard.LogOnly);
+        }));
 
         private void EnableDepth(bool enabled)
         {
             ValidateUiThread();
             _session.ConfigureDepth(enabled);
+            // The frame pass does this too, but not while the video is stopped.
+            if (!enabled) { PositionStream.Release(this); }
             _lastScan = null; _lastDepth = null; _depthRefusal = null; _lastSent = null; _nearerWaits = false;
             _scanIntervals.Clear(); _lastDepthCaptured = 0; _scanSeconds = double.NaN;
             lock (_visionGate) { RecordTrackingEvent(enabled ? "depth-enabled" : "depth-disabled"); }
@@ -92,7 +104,13 @@ namespace NOMAD.MissionPlanner
         // Runs once per UI frame, after the tracking sample (or none) has been applied.
         private void UpdateDepthAndFollow(VideoTrackingSample sample)
         {
+            // While learning, the obstacle memory takes no scans, so an aircraft that can fly must end it at once:
+            // a sweep can wait 8 s for an acknowledgement before it looks.
+            if (_learner != null && NotDisarmed(OutputController.CaptureTarget(_aircraft)) == AircraftArmed)
+            { StopAirframeLearning((_learnTurnWait ? "Learning" : "Sweep") + " stopped: " + AircraftArmed); }
             if (!_showControls || _flightFollow == null) { return; }
+            if (_session.DepthEnabled) { PositionStream.Use(this, OutputController.CaptureTarget(_aircraft)); }
+            else { PositionStream.Release(this); }
             var depth = _session.TakeDepthSample();
             bool nearer = depth != null && ApplyDepth(depth);
             SendObstaclesWhenDue(depth, nearer);
@@ -121,9 +139,10 @@ namespace NOMAD.MissionPlanner
         }
 
         // Capture time of a frame: its receipt less the profile's camera delay, as well as NOMAD knows it. The depth,
-        // map and follow gates measure ages from it. Gimbal tracking keeps receipt times.
+        // map and follow gates measure ages from it. Gimbal tracking keeps receipt times. When the telemetry comes later
+        // than the picture (a negative delay), the receipt is the best known capture time.
         private long CaptureTicks(long receivedTicks) =>
-            receivedTicks - (long)(_input.CameraDelayEstimateMs / 1000.0 * Stopwatch.Frequency);
+            receivedTicks - (long)(Math.Max(0, _input.PictureDelayMs) / 1000.0 * Stopwatch.Frequency);
 
         private double CaptureAge(long receivedTicks) =>
             (Stopwatch.GetTimestamp() - CaptureTicks(receivedTicks)) / (double)Stopwatch.Frequency;
@@ -131,7 +150,8 @@ namespace NOMAD.MissionPlanner
         // A fault in the follow update (planner, map, follow law) stops fly follow with one hold and says so. Video,
         // gimbal tracking, depth and the OBSTACLE_DISTANCE_3D output that ArduPilot avoidance uses go on.
         private void UpdateFollow(bool verified, double ageSeconds, System.Drawing.Size image,
-            System.Drawing.PointF? contact, GroundCameraEstimate camera, double? depthRange)
+            System.Drawing.PointF? contact, GroundCameraEstimate camera,
+            (double, GroundCameraEstimate)? depthRange)
         {
             try { _flightFollow.Update(verified, ageSeconds, _input, image, contact, camera, depthRange); }
             catch (Exception error)
@@ -140,7 +160,7 @@ namespace NOMAD.MissionPlanner
                 try
                 {
                     _flightFollow.Stop("Fly follow stopped: fault in the follow update (" + error.GetType().Name +
-                        "; see the log)");
+                        "; see the log)", fault: true);
                 }
                 finally { Log.Error("Fly follow stopped after a fault in its update", error); }
             }
@@ -182,7 +202,7 @@ namespace NOMAD.MissionPlanner
                     MediaWorkerDepth.Rows, depth.ImageSize, _input, camera, motion.Aircraft.HeadingDegrees, out scan,
                     airframe);
             }
-            _lastScan = scan;
+            _lastScan = scan; _lastScanCamera = camera;
             // Map cells and the scan age carry the capture time, not the time this UI pass applied the frame.
             double seconds = captured / (double)Stopwatch.Frequency;
             // ArduPilot gets confirmed obstacles only: a single scan never reaches it, so a depth blunder (sky,
@@ -302,8 +322,8 @@ namespace NOMAD.MissionPlanner
         }
 
         // Horizontal depth range at the centre of the tracked box, from the latest scan of the same frame size captured
-        // in the last 0.5 s.
-        private double? DepthRangeAt(RectangleF? box, System.Drawing.Size image)
+        // in the last 0.5 s, with the pose of that scan.
+        private (double, GroundCameraEstimate)? DepthRangeAt(RectangleF? box, System.Drawing.Size image)
         {
             var scan = _lastScan;
             if (scan == null || !box.HasValue || image != _lastDepth.ImageSize || image.Width < 1 || image.Height < 1 ||
@@ -314,14 +334,14 @@ namespace NOMAD.MissionPlanner
                 (int)((box.Value.Y + box.Value.Height / 2) / image.Height * MediaWorkerDepth.Rows)));
             int index = row * MediaWorkerDepth.Columns + column;
             double range = Math.Sqrt(scan.North[index] * scan.North[index] + scan.East[index] * scan.East[index]);
-            return GeoMath.Finite(range) ? range : (double?)null;
+            return GeoMath.Finite(range) ? (range, _lastScanCamera) : ((double, GroundCameraEstimate)?)null;
         }
 
         private void ShowMap()
         {
             if (_mapViewer == null || _mapViewer.IsDisposed)
             {
-                _mapViewer = new MapViewer(_map, _ground, LivePose);
+                _mapViewer = new MapViewer(_map, _ground, LivePose, _pictures);
                 _mapViewer.Show(WpfUi.OwnerForm(this));
             }
             else { _mapViewer.Activate(); }

@@ -121,8 +121,8 @@ internal static partial class VideoLifetimeTests
             (string)GetField<System.Windows.Controls.ComboBox>(preview, "_selector").SelectedItem == "Alternate" && second.Starts == 1,
             "Failed selection did not restore the selector/current playback.");
         var failure = GetField<System.Windows.Controls.TextBlock>(preview, "_selectionError");
-        Check(failure.Visibility == System.Windows.Visibility.Visible && failure.Text.Contains("not changed or saved"),
-            "Failed source save silently restored the selection without an immediately visible explanation.");
+        Check(failure.Visibility == System.Windows.Visibility.Visible && failure.Text.Contains("The camera was not changed."),
+            "A refused camera change silently restored the selection without an immediately visible explanation.");
     }
 
     private static void ActiveVideoInputSave()
@@ -147,7 +147,8 @@ internal static partial class VideoLifetimeTests
         long generation = (long)generationField.GetValue(null);
         var first = new FakeVideoPipeline();
         var second = new FakeVideoPipeline();
-        var sources = new Queue<FakeVideoPipeline>(new[] { first, second });
+        var third = new FakeVideoPipeline();
+        var sources = new Queue<FakeVideoPipeline>(new[] { first, second, third });
         using var hud = new PictureBox();
         using var video = new HudVideoPlayer(hud, frame => hud.Image = frame, () => hud.Image, () => sources.Dequeue());
         SetField(plugin, "_hudVideo", video);
@@ -156,15 +157,19 @@ internal static partial class VideoLifetimeTests
         Check((bool)select.Invoke(plugin, new object[] { config, "Alternate" }), "Owned input selection was rejected.");
         WaitUi(() => second.ReadEntered.IsSet, "HUD replacement input");
         CheckClean(first);
+        Check(profiles.Files.Wait(10000), "The selection still waits for its file.");
         Check(config.SelectedVideoInputName == "Alternate" && File.ReadAllText(path).Contains("Alternate") &&
             second.Pipeline == VideoPipeline.Build(config.VideoInputs[1]), "Selected input was not saved/applied to HUD.");
         Check((long)generationField.GetValue(null) == generation && ReferenceEquals(GetField<NOMADConfig>(plugin, "_config"), config),
             "Camera selection replaced the aircraft/output owner.");
         var selectModel = typeof(NOMADPlugin).GetMethod("UpdateActiveVideoInput", BindingFlags.Instance | BindingFlags.NonPublic);
         Func<NOMADConfig, string, string, bool> saveModel = (owner, name, model) =>
-            WaitUi((System.Threading.Tasks.Task<bool>)selectModel.Invoke(plugin, new object[] { owner, name,
-                (Action<VideoInputProfile>)(value => value.DetectorModelProfilePath = model) }),
-                "model selection persistence");
+        {
+            var change = (System.Threading.Tasks.Task<bool>)selectModel.Invoke(plugin, new object[] { owner, name,
+                (Action<VideoInputProfile>)(value => value.DetectorModelProfilePath = model) });
+            Check(profiles.Files.Wait(10000), "The model still waits for its file.");
+            return change.Result;
+        };
         string modelPath = Path.Combine(directory, "external-model.json");
         Check(saveModel(config, "Alternate", modelPath) &&
             config.SelectedVideoInput.DetectorModelProfilePath == modelPath &&
@@ -176,12 +181,12 @@ internal static partial class VideoLifetimeTests
         string blocked = Path.Combine(directory, "blocked");
         File.WriteAllText(blocked, "owned test blocker");
         SetField(profiles, "_path", Path.Combine(blocked, "profiles.json"));
-        Check(!saveModel(config, "Alternate", "") &&
-            config.SelectedVideoInput.DetectorModelProfilePath == modelPath && second.Starts == 1,
-            "Failed model persistence changed the selected default or source");
-        Check(!(bool)select.Invoke(plugin, new object[] { config, "Synthetic" }) &&
-            config.SelectedVideoInputName == "Alternate" && second.Starts == 1,
-            "Failed profile persistence changed the active source/HUD.");
+        Check(saveModel(config, "Alternate", "") &&
+            config.SelectedVideoInput.DetectorModelProfilePath == "" && second.Starts == 1,
+            "Failed model persistence refused the model or restarted the source");
+        Check((bool)select.Invoke(plugin, new object[] { config, "Synthetic" }) &&
+            config.SelectedVideoInputName == "Synthetic", "Failed profile persistence refused a camera change.");
+        WaitUi(() => third.ReadEntered.IsSet, "HUD input after a failed save");
         Check(!(bool)select.Invoke(plugin, new object[] { TwoInputs(), "Synthetic" }), "A stale profile selected video.");
         SetField(plugin, "_savingSettings", true);
         Check(!saveModel(config, "Alternate", ""),

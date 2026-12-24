@@ -25,6 +25,9 @@ namespace NOMAD.MissionPlanner
         private double _lastTick, _lastSwitch = RouterClock.Unset;
         public string ActiveLink { get; private set; } = LinkType.None;
         public string ManualOverride { get; private set; } = LinkType.None;
+        // Gives the system ID that is selected in Mission Planner, 0 for none. The router thread calls it, so it must not wait.
+        internal Func<int> SelectedAircraft = () => 0;
+        private int _selected;
         public bool IsRunning => _running;
         public RouterConfig Config => _cfg;
         public IPEndPoint LocalEndpoint => new IPEndPoint(IPAddress.Loopback, _consumers[0].Config.RouterPort);
@@ -35,6 +38,8 @@ namespace NOMAD.MissionPlanner
         public event EventHandler<string> ActiveLinkChanged;
         public event EventHandler<FailoverEventArgs> FailoverOccurred;
         public event EventHandler StatsUpdated;
+        // The operator selected a different aircraft. The next StatsUpdated has the state for it.
+        internal event EventHandler AircraftChanged;
         public event EventHandler<string> LogMessage;
 
         public GroundLinkRouter(RouterConfig config) : this(config, new RouterClock()) { }
@@ -67,6 +72,7 @@ namespace NOMAD.MissionPlanner
                 {
                     _notifications.Clear();
                     ResetCounters();
+                    _selected = 0; _autopilots.Clear();
                     foreach (var consumer in _consumers)
                     {
                         consumer.Open();
@@ -182,6 +188,7 @@ namespace NOMAD.MissionPlanner
         private void Poll()
         {
             var now = _clock.Seconds();
+            FollowSelection(now);
             foreach (var link in _links.Where(l => l.Config.Enabled))
             {
                 try
@@ -209,6 +216,16 @@ namespace NOMAD.MissionPlanner
                     EmitLog(consumer.Config.Id + ": " + ex.Message);
                 }
             }
+        }
+
+        // Without a selection, for example during a new connection of Mission Planner, the last aircraft stays selected.
+        private void FollowSelection(double now)
+        {
+            int selected = SelectedAircraft();
+            if (selected == 0 || selected == _selected) { return; }
+            if (_selected != 0) { EnqueueNotification(() => AircraftChanged?.Invoke(this, EventArgs.Empty)); }
+            _selected = selected;
+            Tick(now);
         }
 
         private void TryOpen(PhysicalLink link, double now)

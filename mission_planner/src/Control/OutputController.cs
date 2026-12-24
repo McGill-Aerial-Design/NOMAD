@@ -20,8 +20,14 @@ namespace NOMAD.MissionPlanner
             get;
         }
         internal bool Submitted => Outcome == GimbalRequestOutcome.Submitted;
-        internal GimbalRequestResult(GimbalRequestOutcome outcome, string message)
+        // When the acknowledgement of the pitch servo arrived; null without one.
+        internal long? AcknowledgedTicks
         {
+            get;
+        }
+        internal GimbalRequestResult(GimbalRequestOutcome outcome, string message, long? acknowledgedTicks = null)
+        {
+            AcknowledgedTicks = acknowledgedTicks;
             Outcome = outcome;
             Message = message;
         }
@@ -86,13 +92,9 @@ namespace NOMAD.MissionPlanner
         }
         private static void EndRequest(long request)
         { lock (Gate) { if (request == _request) { _payloadBusy = false; _requestConnection = null; } } }
-        // Terminations whose first write has not ended. From BeginTermination to EndTermination, no other NOMAD request and no
-        // payload command starts. A request that uses the link now goes on. A termination must not wait for Gate, so this
-        // count does not use it.
-        private static int _terminations;
-        internal static void BeginTermination() { Interlocked.Increment(ref _terminations); }
-        internal static void EndTermination() { Interlocked.Decrement(ref _terminations); }
-        internal static bool TerminationWaits => Volatile.Read(ref _terminations) != 0;
+        // While the first write of a termination waits, no other NOMAD request and no payload command starts. A request that
+        // uses the link now goes on. A termination must not wait for Gate, so this does not use it.
+        internal static bool TerminationWaits => TerminationController.FirstFrameWaits;
         // Reads the packets of this link, also while a request of Mission Planner holds it.
         static partial void WatchLink();
         // The helper's own timeout: each of its writes went out, and no answer came.
@@ -329,6 +331,7 @@ namespace NOMAD.MissionPlanner
                     if (axes.Length != 0)
                     {
                         bool dispatched = false;
+                        long? acknowledged = null;
                         foreach (var axis in axes)
                         {
                             RefreshConnection();
@@ -354,6 +357,8 @@ namespace NOMAD.MissionPlanner
                             if (!await RecordAsync(SendGimbalServoAsync(connection, system, component, axis.Channel, pwm,
                                 acknowledgeServos), () => record?.Invoke(new GimbalDispatch(axis.Axis, angle))).ConfigureAwait(false))
                             { return Result(GimbalRequestOutcome.Unknown, "Servo target not confirmed; check before retrying."); }
+                            if (acknowledgeServos && (axis.Axis == "Pitch" || acknowledged == null))
+                            { acknowledged = Stopwatch.GetTimestamp(); }
                         }
                         lock (Gate)
                         {
@@ -367,7 +372,7 @@ namespace NOMAD.MissionPlanner
                         }
                         return Result(GimbalRequestOutcome.Submitted, acknowledgeServos
                             ? "Servo targets acknowledged; physical position not observed."
-                            : "Servo targets sent; acceptance and physical position not observed.");
+                            : "Servo targets sent; acceptance and physical position not observed.", acknowledged);
                     }
                     // Native helpers may emit before returning a Task; never invoke them on the UI or under Gate.
                     if (configure && !await RecordAsync(connection.doCommandAsync(system, component,
@@ -408,7 +413,7 @@ namespace NOMAD.MissionPlanner
             finally { EndRequest(request); }
         }
         private static bool Finite(double value) => !double.IsNaN(value) && !double.IsInfinity(value);
-        private static GimbalRequestResult Result(GimbalRequestOutcome outcome, string message) =>
-            new GimbalRequestResult(outcome, message);
+        private static GimbalRequestResult Result(GimbalRequestOutcome outcome, string message,
+            long? acknowledgedTicks = null) => new GimbalRequestResult(outcome, message, acknowledgedTicks);
     }
 }

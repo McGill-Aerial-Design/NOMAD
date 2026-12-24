@@ -22,8 +22,9 @@ namespace NOMAD.MissionPlanner
         internal long Seen, Lost, PreviousBytes;
         internal double HealthySince = RouterClock.Unset, LastAttempt = RouterClock.Unset;
         internal double LastPacket = RouterClock.Unset, LastHeartbeat = RouterClock.Unset;
-        // Only for IsHeard. Health and routing use LastHeartbeat.
-        internal double LastAircraftHeartbeat = RouterClock.Unset;
+        // For each aircraft (system ID): the time of the last frame of its autopilot on this link.
+        internal readonly System.Collections.Generic.Dictionary<int, double> Aircraft =
+            new System.Collections.Generic.Dictionary<int, double>();
         private UdpClient _udp;
         private TcpClient _tcp;
         private Task _connecting;
@@ -34,6 +35,9 @@ namespace NOMAD.MissionPlanner
         private bool _lateOpenReported;
         // A field, so that a test can have a slow port.
         internal Action<SerialPort> OpenPort = port => port.Open();
+        // A field, so that a test can have a slow link.
+        internal Action<byte[]> Write;
+        private Task _greeting;
         private IPEndPoint _remote;
         private IPEndPoint _parserPeer;
         private readonly byte[] _buffer = new byte[8192];
@@ -42,6 +46,7 @@ namespace NOMAD.MissionPlanner
         {
             Config = config;
             _localPorts = localPorts;
+            Write = WriteTransport;
             Stats = new LinkSourceStats { Type = config.Id, Name = config.Name ?? config.Id,
                 Transport = config.Transport, Enabled = config.Enabled,
                 Endpoint = config.Transport == "COM" ? config.Device : config.Transport + ":" + config.Port };
@@ -108,6 +113,8 @@ namespace NOMAD.MissionPlanner
 
         internal void Poll(Action<byte[], int> receive, double now, double packetTimeout = 3)
         {
+            // The error of a greeting closes the link, as the error of each other write.
+            if (_greeting?.IsFaulted == true) { _greeting.GetAwaiter().GetResult(); }
             if (!ResolveRemote(now))
             {
                 return;
@@ -215,18 +222,32 @@ namespace NOMAD.MissionPlanner
 
         internal void Send(byte[] bytes)
         {
-            if (!Stats.IsOpen)
+            if (!Stats.IsOpen || (_udp != null && (_remote ?? Stats.LastRemote) == null))
             {
                 return;
             }
+            if (_greeting?.IsCompleted == false && !((IAsyncResult)_greeting).AsyncWaitHandle.WaitOne(100))
+            {
+                throw new TimeoutException("the write before this one did not end");
+            }
+            Write(bytes);
+            Stats.BytesSentOutbound += bytes.Length;
+        }
+
+        // A silent port can block a write. This write has its own thread, so that no command waits for it.
+        internal void Greet(byte[] bytes)
+        {
+            if (_greeting?.IsCompleted == false) { return; }
+            _greeting = Task.Factory.StartNew(() => Write(bytes), CancellationToken.None,
+                TaskCreationOptions.LongRunning, TaskScheduler.Default);
+            Stats.BytesSentOutbound += bytes.Length;
+        }
+
+        private void WriteTransport(byte[] bytes)
+        {
             if (_udp != null)
             {
-                var remote = _remote ?? Stats.LastRemote;
-                if (remote == null)
-                {
-                    return;
-                }
-                _udp.Send(bytes, bytes.Length, remote);
+                _udp.Send(bytes, bytes.Length, _remote ?? Stats.LastRemote);
             }
             else if (_tcp != null)
             {
@@ -236,11 +257,11 @@ namespace NOMAD.MissionPlanner
             {
                 _serial.Write(bytes, 0, bytes.Length);
             }
-            Stats.BytesSentOutbound += bytes.Length;
         }
 
-        internal bool CanAnnounce => Stats.IsOpen && LastPacket == RouterClock.Unset &&
-            (Config.Transport != "UDP" || _remote != null);
+        // Without a fixed remote address, the peer of a UDP link speaks first.
+        internal bool CanGreet => Stats.IsOpen && (Config.Transport != "UDP" || _remote != null);
+        internal bool CanAnnounce => CanGreet && LastPacket == RouterClock.Unset;
 
         internal bool Opening => _connecting != null || _resolving != null || _portOpening != null;
 
@@ -255,20 +276,22 @@ namespace NOMAD.MissionPlanner
         public void Dispose()
         {
             _udp?.Close(); _tcp?.Close();
-            if (_portOpening?.IsCompleted == false)
+            var busy = _portOpening?.IsCompleted == false ? _portOpening : _greeting?.IsCompleted == false ? _greeting : null;
+            if (busy != null)
             {
-                // The port closes when its open ends.
+                // The port closes when its open or its write ends.
                 var port = _serial;
-                _portOpening.ContinueWith(opened => { _ = opened.Exception; port.Dispose(); }, TaskScheduler.Default);
+                busy.ContinueWith(ended => { _ = ended.Exception; port?.Dispose(); }, TaskScheduler.Default);
             }
             else { _serial?.Dispose(); }
-            _portOpening = null;
+            _portOpening = null; _greeting = null;
             _udp = null; _tcp = null; _serial = null; _connecting = null; _resolving = null; _remote = null;
             Stats.IsOpen = false; Stats.IsConnected = false; Stats.Health = LinkHealth.Disconnected;
             Stats.LastRemote = null; Stats.LastPacketTime = DateTime.MinValue;
             _parserPeer = null;
             Stats.LastHeartbeatTime = DateTime.MinValue; HealthySince = RouterClock.Unset;
-            LastPacket = LastHeartbeat = LastAircraftHeartbeat = RouterClock.Unset;
+            LastPacket = LastHeartbeat = RouterClock.Unset;
+            Aircraft.Clear();
         }
     }
 }

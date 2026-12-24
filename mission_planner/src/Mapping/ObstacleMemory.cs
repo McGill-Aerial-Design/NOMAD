@@ -2,7 +2,6 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
-using System.IO;
 using System.Linq;
 using System.Text;
 
@@ -31,6 +30,11 @@ namespace NOMAD.MissionPlanner
         // erased real trunks within 5 m 81 to 87 times per 30-seed fly follow bench row (0 to 5 at 4 Hz).
         internal const double ClearSpanSeconds = .4;
         private const double RayStepMeters = .5;
+        // A ray sees through a cell only when the camera sees it within 4 degrees of the hits of the cell. Near the
+        // aircraft, a cell fills a large part of the view: a trunk can be beside the view, or behind another trunk,
+        // while rays go through the free part of its cell. Up to 131 degrees of view, the 32 depth columns are at most
+        // 8 degrees apart, so a ray goes this near to each place in the view.
+        private static readonly double SeenThroughCosine = Math.Cos(4 * Radians);
         // While the view turns fast, a small timing error moves a 30 m point a metre or more. Such a scan still adds
         // hits (3 scans must agree to confirm, so the camera is never blind in a turn), but it never clears a cell:
         // a misplaced ray must not erase a real obstacle.
@@ -183,6 +187,9 @@ namespace NOMAD.MissionPlanner
                     double fraction = step / horizontal;
                     long key = Key(east + pointEast * fraction, north + pointNorth * fraction);
                     if (!_cells.TryGetValue(key, out var cell) || hit.Contains(key)) { continue; }
+                    double hitEast = cell.SumEast / cell.Points - east, hitNorth = cell.SumNorth / cell.Points - north;
+                    if (pointNorth * hitNorth + pointEast * hitEast <
+                        SeenThroughCosine * horizontal * Math.Sqrt(Squared(hitEast, hitNorth))) { continue; }
                     double rayUp = up - pointDown * fraction;
                     if (rayUp <= cell.Up && rayUp >= cell.Ground) { passed.Add(key); }
                 }
@@ -314,10 +321,9 @@ namespace NOMAD.MissionPlanner
                 (float)(-sr * level[1] + cr * sp * level[0]) };
         }
 
-        // ASCII PLY of every confirmed obstacle cell's mean hit: x east, y north, z up (top), metres from HOME.
-        internal void WritePly(string path, double nowSeconds)
+        // ASCII PLY of the mean hit of each cell from Mapped: x east, y north, z up (top), metres from HOME.
+        internal static string Ply(List<double[]> cells)
         {
-            var cells = Mapped(nowSeconds);
             var text = new StringBuilder();
             text.Append("ply\nformat ascii 1.0\ncomment NOMAD obstacles, ENU metres from HOME, 1 m cells\n");
             text.Append("element vertex ").Append(cells.Count).Append('\n');
@@ -328,7 +334,7 @@ namespace NOMAD.MissionPlanner
                     .Append(cell[1].ToString("0.###", CultureInfo.InvariantCulture)).Append(' ')
                     .Append(cell[2].ToString("0.###", CultureInfo.InvariantCulture)).Append('\n');
             }
-            File.WriteAllText(path, text.ToString());
+            return text.ToString();
         }
 
         // 1 m cells, +/-1 km: 32 bits per axis.

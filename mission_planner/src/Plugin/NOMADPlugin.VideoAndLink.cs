@@ -69,8 +69,7 @@ namespace NOMAD.MissionPlanner
 
             _connectionManager.UpdateConfig(BuildLinkConfig());
             // The old router stopped, so its last notice is not true for the new links.
-            _linkNotices = new LinkNotices();
-            NotificationService.Shared?.RemoveFailure(LinkNotices.Work);
+            ForgetLinkNotice(false);
             _connectionManager.StartMonitoring();
             Log.Info("Plugin router restarted");
         }
@@ -154,13 +153,7 @@ namespace NOMAD.MissionPlanner
             if (!IsActiveSession(_videoShutdown) || _savingSettings || !ReferenceEquals(config, _config) ||
                 !config.VideoInputs.Exists(input => string.Equals(input.Name, name, StringComparison.OrdinalIgnoreCase)))
             { return false; }
-            string previous = config.SelectedVideoInputName;
             config.SelectedVideoInputName = name;
-            if (!Guard.Try("Video input selection", _profiles.Save, (work, error) =>
-            {
-                config.SelectedVideoInputName = previous;
-                Guard.NotifyClick(work, error);
-            })) { return false; }
             GimbalJoystickWindow.CloseSingleton();
             GimbalController.ApplyProfile(config);
             bool changed = Guard.Try("HUD video", () => _hudVideo?.UpdateInput(
@@ -168,32 +161,29 @@ namespace NOMAD.MissionPlanner
                 VideoPipeline.ShareKey(config.SelectedVideoInput)), Guard.NotifyClick);
             // The HUD must not show the old camera after the operator selected a different one.
             if (!changed) { StopHudVideo(); }
+            NOMADMainScreen.RefreshVideoInputs();
+            _profiles.SaveChoice("Camera changed.");
             return true;
         }
 
-        // Saves one change to the active camera (model choice, measured delay) and applies it only after the save.
-        private async Task<bool> UpdateActiveVideoInput(NOMADConfig config, string inputName,
+        // Changes the active camera (model choice, measured delay, airframe mask), then tries to save it. True when it changed.
+        private Task<bool> UpdateActiveVideoInput(NOMADConfig config, string inputName,
             Action<VideoInputProfile> change)
         {
             var input = config?.SelectedVideoInput;
             if (!IsActiveSession(_videoShutdown) || _savingSettings || !ReferenceEquals(config, _config) ||
-                input == null || !string.Equals(input.Name, inputName, StringComparison.OrdinalIgnoreCase)) { return false; }
-            var session = _videoShutdown;
-            _savingSettings = true;
-            bool saved = false;
-            await Guard.TryAsync("Video input change", async () =>
+                input == null || !string.Equals(input.Name, inputName, StringComparison.OrdinalIgnoreCase))
+            { return Task.FromResult(false); }
+            NOMADProfiles snapshot = null;
+            if (!Guard.Try("Video input change", () =>
             {
-                var snapshot = _profiles.Clone();
+                snapshot = _profiles.Clone();
                 change(snapshot.Selected.Config.SelectedVideoInput);
                 snapshot.Selected.Config.SelectedVideoInput.Validate();
-                await Task.Run(() => snapshot.Save());
-                if (!IsActiveSession(session) || !ReferenceEquals(config, _config) ||
-                    !ReferenceEquals(input, config.SelectedVideoInput)) { return; }
                 change(input);
-                saved = true;
-            }, Guard.NotifyClick);
-            _savingSettings = false;
-            return saved;
+            }, Guard.NotifyClick)) { return Task.FromResult(false); }
+            snapshot.SaveChoice("Camera settings changed.");
+            return Task.FromResult(true);
         }
 
         private static string BuildHudVideoPipeline(VideoInputProfile input)
@@ -220,6 +210,12 @@ namespace NOMAD.MissionPlanner
 
         private LinkNotices _linkNotices;
 
+        private void ForgetLinkNotice(bool expected)
+        {
+            _linkNotices = new LinkNotices(expected);
+            NotificationService.Shared?.RemoveFailure(LinkNotices.Work);
+        }
+
         // For the plugin start: NOMAD continues without the router.
         private void InitializeConnectionManager() =>
             Guard.Try("Link router", StartConnectionManager, Guard.Notify);
@@ -230,20 +226,25 @@ namespace NOMAD.MissionPlanner
             _connectionManager.FailoverOccurred += OnLinkFailover;
             _linkNotices = new LinkNotices();
             _connectionManager.StatusUpdated += OnLinkStatus;
+            _connectionManager.SelectedAircraft = () => OutputController.CurrentConnection()?.sysidcurrent ?? 0;
+            // The last notice is about the aircraft that was selected before.
+            _connectionManager.AircraftChanged += () => ForgetLinkNotice(true);
             _connectionManager.ActiveLinkChanged += (s, newLink) =>
             {
-                Log.Info($"Active link changed to {newLink}");
+                Log.Info("Active link changed to " + LinkName(newLink));
             };
             _connectionManager.StartMonitoring();
         }
 
         // The Mission Planner message list has no lock, so the router thread does not write to it.
-        private static void OnLinkFailover(object sender, FailoverEventArgs change) =>
-            Log.Info($"Link failover {change.FromLink} → {change.ToLink}: {change.Reason}");
+        private void OnLinkFailover(object sender, FailoverEventArgs change) =>
+            Log.Info($"Link failover {LinkName(change.FromLink)} → {LinkName(change.ToLink)}: {change.Reason}");
+
+        private string LinkName(string id) => id == LinkType.None ? "none" : _connectionManager?.LinkName(id) ?? id;
 
         // Runs on the router thread after each status tick.
         private void OnLinkStatus(string active, IReadOnlyCollection<string> heard) =>
-            Guard.Try("Link monitoring", () => _linkNotices.Update(active, heard), Guard.Notify);
+            Guard.Try("Link monitoring", () => _linkNotices.Update(active, heard, LinkName), Guard.Notify);
 
         /// <summary>
         /// Shows the Link Health Panel in a separate window.

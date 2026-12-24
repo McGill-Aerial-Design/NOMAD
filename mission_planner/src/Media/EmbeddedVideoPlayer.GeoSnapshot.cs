@@ -47,7 +47,6 @@ namespace NOMAD.MissionPlanner
         private string _geoFolder;
         private IReadOnlyList<GeoEntity> _geoEntities = Array.Empty<GeoEntity>();
         private GeoClusterReport _geoReport;
-        private Task _geoWrites = Task.CompletedTask;
         // Parent folder of the snapshot folders; tests set it.
         internal string GeoDirectory { get; set; }
         internal GeoSnapshotSet GeoSnapshots => _geo;
@@ -58,8 +57,10 @@ namespace NOMAD.MissionPlanner
         internal IReadOnlyList<GeoGhost> GeoLiveMarkers => _geoLive;
         internal string GeoLiveGap => _geoLiveGap;
         internal int GeoSelected => _geoSelected;
-        // File writes, one after the other; tests wait for them.
-        internal Task GeoWrites => _geoWrites;
+        // The files of the geo snapshots; tests wait for them. The snapshots and the obstacles of the map have their own
+        // queue, because the operator selects their folder, and it can be on a disk that does not answer.
+        private readonly FileQueue _files = new FileQueue(), _pictures = new FileQueue();
+        internal Task GeoWrites => _files.Last;
 
         private void InitializeGeo()
         {
@@ -154,7 +155,7 @@ namespace NOMAD.MissionPlanner
                     CultureInfo.InvariantCulture) + "_" + Guid.NewGuid().ToString("N").Substring(0, 8));
             }
             var snapshot = _geo.Add(camera, frame.Image.Size, frame.Sequence, frame.ReceivedUtc, target, hover, issues);
-            snapshot.CameraDelayMs = _input.CameraDelayEstimateMs;
+            snapshot.CameraDelayMs = _input.PictureDelayMs;
             _geoShown = snapshot;
             _geoPixels = FrozenPixels(frame.Image);
             var retained = frame.Retain();
@@ -162,6 +163,7 @@ namespace NOMAD.MissionPlanner
             QueueGeoWrite(() =>
             {
                 try { Directory.CreateDirectory(Path.GetDirectoryName(png)); WriteSnapshot(retained.Image, png); }
+                catch { snapshot.PictureLost = true; throw; }
                 finally { retained.Dispose(); }
             });
             _geoUnsaved = true;
@@ -217,18 +219,34 @@ namespace NOMAD.MissionPlanner
             }, failure =>
             {
                 bool current = ReferenceEquals(set, _geo);
-                if (failure == null && current && revision == _geoRevision) { _geoUnsaved = false; }
+                // The writes run one after the other, so the result of each picture is known here.
+                string lost = string.Join(", ", set.Snapshots.Where(item => item.PictureLost).Select(item => item.Number));
+                if (failure == null && lost == "" && current && revision == _geoRevision) { _geoUnsaved = false; }
                 // A new set owns the hint once the cleared set is replaced.
                 if (!current && (cleared == null || _geo.Snapshots.Count > 0)) { return; }
-                UpdateGeoHint((cleared == null ? "" : cleared + " ") + (failure == null ? "Saved in " + folder + "." :
-                    "They could not be saved in " + folder + ": " + failure.Message));
+                UpdateGeoHint((cleared == null ? "" : cleared + " ") +
+                    (failure != null ? "They could not be saved in " + folder + ": " + failure.Message :
+                    lost == "" ? "Saved in " + folder + "." : "Picture missing for snapshot " + lost +
+                    ". The other files are in " + folder + ". Freeze again to get a picture."));
             });
             UpdateGeoHint((cleared == null ? "" : cleared + " ") + "Saving in " + folder + ".");
             return null;
         }
 
-        // A whole new file or the old one: a write that fails leaves an earlier save as it was.
+        // An antivirus can have a new file open for a moment, so a write tries again for 1 s. Runs away from the UI thread.
         private static void WriteReplacing(string path, string text)
+        {
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            while (true)
+            {
+                try { ReplaceOnce(path, text); return; }
+                catch (Exception error) when (MediaWorkerFolders.IsFileError(error) && clock.ElapsedMilliseconds < 1000)
+                { Thread.Sleep(100); }
+            }
+        }
+
+        // A whole new file or the old one: a write that fails leaves an earlier save as it was.
+        private static void ReplaceOnce(string path, string text)
         {
             string temporary = path + ".tmp";
             try
@@ -353,16 +371,18 @@ namespace NOMAD.MissionPlanner
         // done runs on the UI thread after the write, with its error or null.
         private void QueueGeoWrite(Action write, Action<Exception> done = null)
         {
-            var next = _geoWrites.ContinueWith(previous => write(), CancellationToken.None,
-                TaskContinuationOptions.None, TaskScheduler.Default);
-            _geoWrites = next;
-            next.ContinueWith(finished =>
+            _files.Run(write).ContinueWith(finished =>
             {
                 var failure = finished.Exception?.GetBaseException();
                 if (failure != null) { Log.Error("Geo snapshot files could not be saved: " + failure.Message); }
                 Dispatcher.BeginInvoke(new Action(() =>
                 {
-                    if (IsDisposed) { return; }
+                    if (IsDisposed)
+                    {
+                        // A closed window has no status bar.
+                        if (failure != null) { Guard.Notify("Geo snapshot save", failure); }
+                        return;
+                    }
                     if (failure != null)
                     { SetTrackingStatus("Geo snapshot files could not be saved; check the output folder"); }
                     done?.Invoke(failure);
@@ -370,12 +390,15 @@ namespace NOMAD.MissionPlanner
             }, CancellationToken.None, TaskContinuationOptions.None, TaskScheduler.Default);
         }
 
-        // At shutdown: saves unsaved snapshots and waits up to 3 s for the files.
-        private void FlushGeo()
+        // Saves unsaved snapshots. At the plugin stop, waits up to 3 s for the files, because the process can end. The
+        // close of one window does not wait: this thread also sends the setpoints of the other window.
+        private void FlushFiles()
         {
             ClearGeo(null);
-            try { _geoWrites.Wait(3000); }
-            catch (AggregateException) { }
+            if (!_pluginStopped) { return; }
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            bool geo = _files.Wait(3000), pictures = _pictures.Wait(Math.Max(0, 3000 - (int)clock.ElapsedMilliseconds));
+            if (!geo || !pictures) { Log.Warn("NOMAD stopped before the disk had all pictures."); }
         }
 
         private object GeoMetadata(GeoSnapshot snapshot)

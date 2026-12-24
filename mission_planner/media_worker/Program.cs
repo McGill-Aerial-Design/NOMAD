@@ -4,6 +4,7 @@ using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Drawing;
 using System.IO;
+using System.IO.MemoryMappedFiles;
 using System.IO.Pipes;
 using System.Linq;
 using System.Runtime.InteropServices;
@@ -36,6 +37,9 @@ namespace NOMAD.MissionPlanner
             if (args.Length != 7 || !int.TryParse(args[2], out _parent) || !long.TryParse(args[3], out _epoch)) { return 64; }
             _pipe = args[0]; _secret = args[1]; CacheRoot = Path.GetFullPath(args[4]); _gst = args[5];
             _fixture = args[6] == "fixture"; _prefix = "Local\\NOMAD.Media." + _secret + ".";
+            // NOMAD_FIXTURE_START_MS: a fixture start takes this long, as on a stopped disk or a full CPU.
+            if (_fixture && int.TryParse(Environment.GetEnvironmentVariable("NOMAD_FIXTURE_START_MS"), out int startMs))
+            { Thread.Sleep(startMs); }
             // Exit with Mission Planner, not with its heartbeat: Windows can suspend a live Mission Planner for
             // seconds (a crash report dump took 3 s), and the job object already kills this worker on a host crash.
             Process parent;
@@ -44,6 +48,7 @@ namespace NOMAD.MissionPlanner
             Task.Factory.StartNew(() => { parent.WaitForExit(); Environment.Exit(71); },
                 TaskCreationOptions.LongRunning);
             Task.Factory.StartNew(Watch, TaskCreationOptions.LongRunning);
+            VisualTrackerFactory.LoadNotice = text => StartLog(() => WriteLog(text + Environment.NewLine));
             Record("Listener", () =>
             {
                 while (true)
@@ -312,6 +317,12 @@ namespace NOMAD.MissionPlanner
             private Bitmap _pending;
             private long _ticks;
             private DateTime _utc;
+            // Owned by the Serve thread of this resource: kept open while mapping name, capacity and access stay equal.
+            private MemoryMappedFile _mappingFile;
+            private MemoryMappedViewAccessor _mappingView;
+            private string _mappingName;
+            private int _mappingCapacity;
+            private bool _mappingWritable;
 
             internal string Kind => _kind;
             internal Resource(long id) { Id = id; }
@@ -404,7 +415,7 @@ namespace NOMAD.MissionPlanner
                         else { _detector = VisionDetectorFactory.Create(request.Model, token); reply.Text = _detector.Identity; }
                         break;
                     case "detect":
-                        var frame = MediaPixels.Read(request, _prefix);
+                        var frame = MediaPixels.Read(request, _prefix, OpenView(request, false));
                         try
                         {
                             if (_fixtureDetector)
@@ -424,7 +435,7 @@ namespace NOMAD.MissionPlanner
                         break;
                     case "initialize":
                     case "track":
-                        var trackingFrame = MediaPixels.Read(request, _prefix);
+                        var trackingFrame = MediaPixels.Read(request, _prefix, OpenView(request, false));
                         try
                         {
                             Action run = () =>
@@ -476,7 +487,7 @@ namespace NOMAD.MissionPlanner
                     case "estimate-airframe":
                         if (_depth == null && !_fixtureDepth) { throw new InvalidDataException(); }
                         if (_fixtureDepth && request.Operation != "estimate") { throw new InvalidDataException(); }
-                        var depthFrame = MediaPixels.Read(request, _prefix);
+                        var depthFrame = MediaPixels.Read(request, _prefix, OpenView(request, false));
                         // DirectML sessions share the GPU with EfficientTAM; serialize them like the tracker.
                         try
                         {
@@ -572,14 +583,45 @@ namespace NOMAD.MissionPlanner
                 return grid;
             }
 
+            private MemoryMappedViewAccessor OpenView(MediaMessage request, bool write)
+            {
+                MediaPixels.Validate(request, _prefix);
+                if (_mappingView != null && _mappingName == request.Mapping &&
+                    _mappingCapacity == request.Capacity && _mappingWritable == write)
+                { return _mappingView; }
+                DisposeMapping();
+                var file = MemoryMappedFile.OpenExisting(request.Mapping,
+                    write ? MemoryMappedFileRights.ReadWrite : MemoryMappedFileRights.Read);
+                try
+                {
+                    var view = file.CreateViewAccessor(0, request.Capacity,
+                        write ? MemoryMappedFileAccess.Write : MemoryMappedFileAccess.Read);
+                    _mappingFile = file; _mappingView = view;
+                    _mappingName = request.Mapping; _mappingCapacity = request.Capacity; _mappingWritable = write;
+                    return view;
+                }
+                catch { file.Dispose(); throw; }
+            }
+
+            private void DisposeMapping()
+            {
+                try { _mappingView?.Dispose(); }
+                finally
+                {
+                    _mappingView = null; _mappingFile?.Dispose(); _mappingFile = null;
+                    _mappingName = null; _mappingCapacity = 0; _mappingWritable = false;
+                }
+            }
+
             private void Deliver(MediaMessage request, MediaMessage reply)
             {
                 reply.Width = _pending.Width; reply.Height = _pending.Height; reply.Ticks = _ticks;
                 reply.UtcTicks = _utc.Ticks;
                 int bytes = MediaWire.PixelBytes(reply.Width, reply.Height);
-                if (request.Mapping == null || request.Capacity < bytes) { reply.NeedBuffer = true; return; }
+                if (request.Mapping == null || request.Capacity < bytes)
+                { DisposeMapping(); reply.NeedBuffer = true; return; }
                 request.Width = reply.Width; request.Height = reply.Height;
-                MediaPixels.Write(_pending, request, _prefix);
+                MediaPixels.Write(_pending, request, _prefix, OpenView(request, true));
                 MediaPixels.Dispose(_pending); _pending = null;
             }
 
@@ -587,11 +629,14 @@ namespace NOMAD.MissionPlanner
             {
                 Start("dispose");
                 Cancel();
-                if (_fixture && _fixtureModel == "fixture:hang-dispose") { HoldFixture(); }
-                if (_fixture && _fixtureModel == "fixture:slow-dispose") { Thread.Sleep(1000); }
-                if (_fixture && _fixtureModel == "fixture:fail-dispose") { throw new InvalidOperationException("private path"); }
-                try { _tracker?.Dispose(); _detector?.Dispose(); _depth?.Dispose(); _airframe?.Dispose(); _pipeline?.Dispose(); }
-                finally { MediaPixels.Dispose(_pending); _pending = null; Cancellation.Dispose(); }
+                try
+                {
+                    if (_fixture && _fixtureModel == "fixture:hang-dispose") { HoldFixture(); }
+                    if (_fixture && _fixtureModel == "fixture:slow-dispose") { Thread.Sleep(1000); }
+                    if (_fixture && _fixtureModel == "fixture:fail-dispose") { throw new InvalidOperationException("private path"); }
+                    _tracker?.Dispose(); _detector?.Dispose(); _depth?.Dispose(); _airframe?.Dispose(); _pipeline?.Dispose();
+                }
+                finally { DisposeMapping(); MediaPixels.Dispose(_pending); _pending = null; Cancellation.Dispose(); }
             }
         }
     }

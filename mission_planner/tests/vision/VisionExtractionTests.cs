@@ -343,6 +343,10 @@ internal static class VisionExtractionTests
             .GetValue(null);
         CancelTheWait(() => WorkerGate.Enter(sessions, CancellationToken.None),
             token => new EfficientTamCore("missing", true, token));
+        // Another view loads the code of the trackers.
+        VisionRuntime.EnsureOpenCvLoaded(CancellationToken.None);
+        object code = typeof(VisualTrackerFactory).GetField("CodeGate", BindingFlags.Static | BindingFlags.NonPublic).GetValue(null);
+        CancelTheWait(() => WorkerGate.Enter(code, CancellationToken.None), token => VisualTrackerFactory.Create(token).Dispose());
         // The other load is longer than the 2 s limit for refused files.
         Exception late = null;
         string folder = null;
@@ -398,11 +402,26 @@ internal static class VisionExtractionTests
         }
     }
 
+    // Measured, without a limit: the disk and the CPU of the computer give the time.
+    internal static void FirstTrackingCalls()
+    {
+        foreach (string load in new[] { "first-calls", "first-calls-prepared" })
+        {
+            // A short name: the vision files are near the length limit of a Windows path.
+            string text = LoadInChild(Path.Combine(Environment.GetEnvironmentVariable("NOMAD_VISION_TEST_DATA"),
+                load == "first-calls" ? "f" : "p"), load);
+            Check(text.Contains("first image"), "No first tracking call: " + text);
+            Console.WriteLine("  Object tracker " + text);
+        }
+    }
+
     // The child of LoadInChild.
     internal static int LoadVision(string load)
     {
         try
         {
+            if (load.StartsWith("first-calls"))
+            { Console.WriteLine(VisualTrackerTests.FirstCalls(load.EndsWith("prepared"))); return 0; }
             if (load == "tracker")
             {
                 var refused = RefusedTry(Environment.GetEnvironmentVariable("NOMAD_VISION_TEST_DATA"));

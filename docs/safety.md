@@ -173,7 +173,9 @@ Standoff accuracy, avoidance and timeout behaviour need aircraft flight tests.
 ## Native fence setup and termination
 
 Fence staging validates one inclusion polygon and selects the native Fence editor.
-Mission/Fence/Rally drafts remain separate during the plugin session. Staging
+Mission/Fence/Rally drafts remain separate while the connection stays the same. A
+new connection discards the drafts that are not on screen, and a notification names
+them. Staging
 neither uploads nor enables a fence; native Write/Read remains explicit.
 Save needed drafts before unload. Aircraft containment requires actual configuration.
 

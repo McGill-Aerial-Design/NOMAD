@@ -2,7 +2,9 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.IO;
 using System.Linq;
+using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
@@ -53,20 +55,25 @@ namespace NOMAD.MissionPlanner
         private readonly PerspectiveCamera _camera = new PerspectiveCamera
         { FieldOfView = 60, NearPlaneDistance = .3, FarPlaneDistance = 3000 };
         private readonly TextBlock _status = new TextBlock { VerticalAlignment = VerticalAlignment.Center };
+        private readonly TextBlock _saveStatus = new TextBlock { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(6, 6, 0, 8) };
         private readonly ComboBox _mode = new ComboBox { Width = 130, Items = { "Orbit", "Camera view" } };
         private readonly CheckBox _showCells = new CheckBox { Content = "Obstacles", IsChecked = true };
         private readonly CheckBox _showGround = new CheckBox { Content = "Ground", IsChecked = true };
         private readonly WinForms.Timer _refresh = new WinForms.Timer { Interval = 1000 };
         private readonly WinForms.Timer _live = new WinForms.Timer { Interval = 66 };
         private readonly List<Point3D> _trail = new List<Point3D>();
+        private readonly FileQueue _files;
         private double _azimuth = 45, _elevation = 35, _distance = 70;
         private Point _drag;
         private MapPose _lastPose;
         private int _groundVersion = -1;
-        private int _obstacleCount, _pastCount;
+        private int _obstacleCount, _pastCount, _groundCount, _scans, _turningScans;
+        private int _generation;
+        private bool _building, _rebuildPending, _closed;
 
-        internal MapViewer(ObstacleMemory map, GroundGrid ground, Func<MapPose> pose)
+        internal MapViewer(ObstacleMemory map, GroundGrid ground, Func<MapPose> pose, FileQueue files = null)
         {
+            _files = files ?? new FileQueue();
             _map = map; _ground = ground; _pose = pose;
             Text = "NOMAD 3D map"; Width = 1000; Height = 700;
             _mode.SelectedIndex = 0;
@@ -78,16 +85,14 @@ namespace NOMAD.MissionPlanner
                 "longer gets them.";
             _showGround.ToolTip = "Ground the camera saw as open and level, drawn at the autopilot's ground height. " +
                 "Depth from one camera cannot measure hills. For viewing only; it is not used to fly.";
-            _showCells.Click += (sender, args) => Rebuild();
-            _showGround.Click += (sender, args) => { _groundVersion = -1; Rebuild(); };
-            var saveCells = WpfUi.Action("Save obstacles",
-                () => Save("nomad-obstacles", path => _map.WritePly(path, Now())));
+            _showCells.Click += (sender, args) => { _generation++; Rebuild(); };
+            _showGround.Click += (sender, args) => { _groundVersion = -1; _generation++; Rebuild(); };
+            var saveCells = WpfUi.Action("Save obstacles", SaveObstacles);
             saveCells.ToolTip = "Save every confirmed obstacle cell as a PLY point cloud.";
-            var clear = WpfUi.Action("Clear", () =>
-            { _map.Clear(); _ground.Clear(); _trail.Clear(); _groundVersion = -1; Rebuild(); });
+            var clear = WpfUi.Action("Clear", ClearMap);
             clear.ToolTip = "Forget every obstacle, the ground and the trail.";
             var bar = new WrapPanel { Margin = new Thickness(6, 6, 6, 0) };
-            foreach (UIElement item in new UIElement[] { _mode, _showCells, _showGround, saveCells, clear })
+            foreach (UIElement item in new UIElement[] { _mode, _showCells, _showGround, saveCells, clear, _saveStatus })
             { bar.Children.Add(item); }
             _showCells.Margin = _showGround.Margin = new Thickness(6, 6, 12, 8);
             _status.Margin = new Thickness(8, 0, 8, 6);
@@ -121,11 +126,24 @@ namespace NOMAD.MissionPlanner
             _refresh.Tick += (sender, args) => Rebuild();
             _live.Tick += (sender, args) => Live();
             Shown += (sender, args) => { RefreshView(); _refresh.Start(); _live.Start(); };
-            FormClosed += (sender, args) =>
-            { _refresh.Stop(); _live.Stop(); _refresh.Dispose(); _live.Dispose(); };
+            FormClosed += (sender, args) => CloseMap();
             AccessibleName = Text;
         }
 
+        private void CloseMap()
+        {
+            _closed = true; _generation++; _rebuildPending = false;
+            _refresh.Stop(); _live.Stop(); _refresh.Dispose(); _live.Dispose();
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing) { CloseMap(); }
+            base.Dispose(disposing);
+        }
+
+        internal bool IsBuilding => _building || _rebuildPending;
+        private bool IsClosed => _closed || IsDisposed || Disposing;
         internal void RefreshView() { Live(); Rebuild(); }
         private bool CameraView => _mode.SelectedIndex == 1;
         private static double Now() => Stopwatch.GetTimestamp() / (double)Stopwatch.Frequency;
@@ -185,51 +203,148 @@ namespace NOMAD.MissionPlanner
             if (pose == null && shown != null) { ShowStatus("No live pose: showing the last known aircraft position."); }
         }
 
-        private void Rebuild()
+        private const string MapUpdate = "3D map update";
+
+        private void ClearMap()
         {
-            double now = Now();
-            var cells = _showCells.IsChecked == true ? _map.Mapped(now) : new List<double[]>();
-            var group = new Model3DGroup();
-            double bottom = double.MinValue;
-            foreach (var band in Bands)
-            {
-                double low = bottom;
-                var inBand = Nearest(cells.Where(c => c[4] == 1 && c[2] >= low && c[2] < band.Top), MaximumShownCells);
-                if (inBand.Count > 0) { AddShadedColumns(group, inBand, ObstacleMemory.CellMeters * .9, band.Colour); }
-                bottom = band.Top;
-            }
-            var past = Nearest(cells.Where(c => c[4] == 0), MaximumShownCells);
-            if (past.Count > 0) { AddShadedColumns(group, past, ObstacleMemory.CellMeters * .9, Color.FromRgb(120, 124, 132)); }
-            group.Freeze();
-            _cells.Content = group;
-            UpdateGround();
-            _trailLayer.Content = Trail(_trail);
-            _obstacleCount = cells.Count(c => c[4] == 1); _pastCount = cells.Count - _obstacleCount;
+            _map.Clear(); _ground.Clear(); _trail.Clear();
+            _generation++; _rebuildPending = false; _groundVersion = -1;
+            _cells.Content = _groundLayer.Content = _trailLayer.Content = null;
+            _obstacleCount = _pastCount = _groundCount = _scans = _turningScans = 0;
             ShowStatus(null);
         }
 
-        // The cells nearest the aircraft, so a large map stays fast to draw.
-        private List<double[]> Nearest(IEnumerable<double[]> cells, int count)
+        // At most one pool build runs at a time; a request during a build queues one follow-up with the newest input.
+        private void Rebuild()
         {
-            var list = cells.ToList();
-            if (list.Count <= count || _lastPose == null) { return list.Take(count).ToList(); }
-            double east = _lastPose.East, north = _lastPose.North;
-            return list.OrderBy(c => Math.Pow(c[0] - east, 2) + Math.Pow(c[1] - north, 2)).Take(count).ToList();
+            if (IsClosed) { return; }
+            if (_building) { _rebuildPending = true; return; }
+            _building = true;
+            _rebuildPending = false;
+            UiAsync.Run(this, RunBuildsAsync, MapUpdate);
         }
 
-        private void UpdateGround()
+        private async Task RunBuildsAsync()
         {
-            if (_showGround.IsChecked != true) { _groundLayer.Content = null; _groundVersion = -1; return; }
-            if (_ground.Version == _groundVersion) { return; }
-            _groundVersion = _ground.Version;
-            _groundLayer.Content = Tiles(Nearest(_ground.Tiles(), MaximumShownTiles), GroundGrid.TileMeters);
+            try
+            {
+                while (!IsClosed)
+                {
+                    _rebuildPending = false;
+                    int generation = _generation;
+                    MapContent work = null;
+                    bool ok = await Guard.TryAsync(MapUpdate, () =>
+                    {
+                        work = Snapshot();
+                        return Task.Run(() => Build(work));
+                    }, Guard.Notify).ConfigureAwait(true);
+                    if (IsClosed) { return; }
+                    if (ok && generation == _generation) { Apply(work); }
+                    if (!_rebuildPending) { return; }
+                }
+            }
+            finally { _building = false; }
+        }
+
+        // ObstacleMemory and GroundGrid have no locks, so the snapshot stays on the UI thread; meshes build on the pool.
+        private MapContent Snapshot()
+        {
+            bool showCells = _showCells.IsChecked == true, showGround = _showGround.IsChecked == true;
+            int groundVersion = _ground.Version;
+            bool updateGround = !showGround ? _groundLayer.Content != null || _groundVersion != -1 :
+                groundVersion != _groundVersion;
+            return new MapContent
+            {
+                Pose = _lastPose,
+                Cells = showCells ? _map.Mapped(Now()) : new List<double[]>(),
+                UpdateGround = updateGround,
+                GroundVersion = showGround ? groundVersion : -1,
+                GroundTiles = showGround && updateGround ? _ground.Tiles() : null,
+                TrailPoints = _trail.Count >= 2 ? _trail.ToArray() : Array.Empty<Point3D>(),
+                GroundCount = showGround ? _ground.Count : 0,
+                Scans = _map.Scans,
+                TurningScans = _map.TurningScans,
+            };
+        }
+
+        private static void Build(MapContent work)
+        {
+            work.CellModels = BuildCells(work.Cells, work.Pose, out work.Obstacles, out work.Past);
+            if (work.UpdateGround && work.GroundTiles != null)
+            { work.GroundModel = Tiles(Nearest(work.GroundTiles, work.Pose, MaximumShownTiles), GroundGrid.TileMeters); }
+            work.TrailModel = Trail(work.TrailPoints);
+        }
+
+        private void Apply(MapContent work)
+        {
+            _cells.Content = work.CellModels;
+            if (work.UpdateGround) { _groundLayer.Content = work.GroundModel; _groundVersion = work.GroundVersion; }
+            _trailLayer.Content = work.TrailModel;
+            _obstacleCount = work.Obstacles; _pastCount = work.Past; _groundCount = work.GroundCount;
+            _scans = work.Scans; _turningScans = work.TurningScans;
+            ShowStatus(null);
+        }
+
+        private static Model3DGroup BuildCells(List<double[]> cells, MapPose pose, out int obstacleCount,
+            out int pastCount)
+        {
+            var buckets = new List<double[]>[Bands.Length + 1];
+            for (int index = 0; index < buckets.Length; index++) { buckets[index] = new List<double[]>(); }
+            obstacleCount = 0;
+            for (int index = 0; index < cells.Count; index++)
+            {
+                var cell = cells[index];
+                if (cell[4] == 1)
+                {
+                    obstacleCount++;
+                    double top = cell[2];
+                    if (top < double.MinValue || top >= double.MaxValue || double.IsNaN(top)) { continue; }
+                    for (int band = 0; band < Bands.Length; band++)
+                    {
+                        if (top < Bands[band].Top) { buckets[band].Add(cell); break; }
+                    }
+                }
+                else if (cell[4] == 0) { buckets[Bands.Length].Add(cell); }
+            }
+            pastCount = cells.Count - obstacleCount;
+            var group = new Model3DGroup();
+            for (int band = 0; band < Bands.Length; band++)
+            {
+                var inBand = Nearest(buckets[band], pose, MaximumShownCells);
+                if (inBand.Count > 0) { AddShadedColumns(group, inBand, ObstacleMemory.CellMeters * .9, Bands[band].Colour); }
+            }
+            var past = Nearest(buckets[Bands.Length], pose, MaximumShownCells);
+            if (past.Count > 0) { AddShadedColumns(group, past, ObstacleMemory.CellMeters * .9, Color.FromRgb(120, 124, 132)); }
+            if (group.Children.Count == 0) { return null; }
+            group.Freeze();
+            return group;
+        }
+
+        // The cells nearest the aircraft, so a large map stays fast to draw.
+        private static IList<double[]> Nearest(List<double[]> cells, MapPose pose, int count)
+        {
+            if (cells.Count <= count) { return cells; }
+            if (pose == null) { return cells.GetRange(0, count); }
+            double east = pose.East, north = pose.North;
+            return cells.OrderBy(c => Math.Pow(c[0] - east, 2) + Math.Pow(c[1] - north, 2)).Take(count).ToList();
+        }
+
+        private sealed class MapContent
+        {
+            internal MapPose Pose;
+            internal List<double[]> Cells, GroundTiles;
+            internal Point3D[] TrailPoints;
+            internal bool UpdateGround;
+            internal int GroundVersion, GroundCount, Scans, TurningScans, Obstacles, Past;
+            internal Model3DGroup CellModels;
+            internal GeometryModel3D GroundModel, TrailModel;
         }
 
         private void ShowStatus(string warning)
         {
             _status.Text = (warning == null ? "" : warning + " ") + _obstacleCount + " confirmed cells (last " + ObstacleMemory.MemorySeconds + " s), " + _pastCount + " older (grey), " +
-                _ground.Count + " ground tiles, " + _map.Scans + " scans" +
-                (_map.TurningScans > 0 ? " (" + _map.TurningScans + " while turning: they add, never clear)" : "") +
+                _groundCount + " ground tiles, " + _scans + " scans" +
+                (_turningScans > 0 ? " (" + _turningScans + " while turning: they add, never clear)" : "") +
                 ". " +
                 (CameraView ? "Camera view follows the gimbal camera." :
                     "Blue: aircraft, its trail and camera view. Drag to orbit, wheel to zoom.");
@@ -276,7 +391,12 @@ namespace NOMAD.MissionPlanner
         private static GeometryModel3D Trail(IList<Point3D> points)
         {
             if (points.Count < 2) { return null; }
-            var mesh = new MeshGeometry3D();
+            int segments = points.Count - 1;
+            var mesh = new MeshGeometry3D
+            {
+                Positions = new Point3DCollection(segments * 8),
+                TriangleIndices = new Int32Collection(segments * 12),
+            };
             for (int index = 1; index < points.Count; index++) { Line(mesh, points[index - 1], points[index], .2); }
             var model = Solid(mesh, Color.FromArgb(90, 90, 160, 255));
             model.Freeze();
@@ -308,15 +428,19 @@ namespace NOMAD.MissionPlanner
             if (first.Length < 1e-6) { first = new Vector3D(1, 0, 0); }
             var second = Vector3D.CrossProduct(along, first);
             first.Normalize(); second.Normalize();
-            foreach (var side in new[] { first * width / 2, second * width / 2 })
-            { Quad(mesh, from - side, from + side, to + side, to - side); }
+            var side1 = first * width / 2;
+            var side2 = second * width / 2;
+            Quad(mesh, from - side1, from + side1, to + side1, to - side1);
+            Quad(mesh, from - side2, from + side2, to + side2, to - side2);
         }
 
         private static void Quad(MeshGeometry3D mesh, Point3D a, Point3D b, Point3D c, Point3D d)
         {
             int start = mesh.Positions.Count;
             mesh.Positions.Add(a); mesh.Positions.Add(b); mesh.Positions.Add(c); mesh.Positions.Add(d);
-            foreach (int index in new[] { 0, 1, 2, 0, 2, 3 }) { mesh.TriangleIndices.Add(start + index); }
+            var indices = mesh.TriangleIndices;
+            indices.Add(start); indices.Add(start + 1); indices.Add(start + 2);
+            indices.Add(start); indices.Add(start + 2); indices.Add(start + 3);
         }
 
         private static GeometryModel3D Solid(MeshGeometry3D mesh, Color colour)
@@ -331,13 +455,22 @@ namespace NOMAD.MissionPlanner
         internal static GeometryModel3D Tiles(IList<double[]> tiles, double size)
         {
             if (tiles.Count == 0) { return null; }
-            var mesh = new MeshGeometry3D();
+            int count = tiles.Count;
+            var positions = new Point3D[count * 4];
+            var indices = new int[count * 6];
             double half = size * .46;
-            foreach (var tile in tiles)
+            for (int index = 0; index < count; index++)
             {
-                Quad(mesh, At(tile[0] - half, tile[1] - half, tile[2]), At(tile[0] + half, tile[1] - half, tile[2]),
-                    At(tile[0] + half, tile[1] + half, tile[2]), At(tile[0] - half, tile[1] + half, tile[2]));
+                var tile = tiles[index];
+                double east = tile[0], north = tile[1], up = tile[2];
+                double x0 = east - half, x1 = east + half, z0 = -(north - half), z1 = -(north + half);
+                int p = index * 4, t = index * 6;
+                positions[p] = new Point3D(x0, up, z0); positions[p + 1] = new Point3D(x1, up, z0);
+                positions[p + 2] = new Point3D(x1, up, z1); positions[p + 3] = new Point3D(x0, up, z1);
+                indices[t] = p; indices[t + 1] = p + 1; indices[t + 2] = p + 2;
+                indices[t + 3] = p; indices[t + 4] = p + 2; indices[t + 5] = p + 3;
             }
+            var mesh = new MeshGeometry3D { Positions = new Point3DCollection(positions), TriangleIndices = new Int32Collection(indices) };
             var model = Solid(mesh, Color.FromRgb(58, 84, 62));
             model.Freeze();
             return model;
@@ -347,49 +480,86 @@ namespace NOMAD.MissionPlanner
         private static readonly int[] TopFace = { 2, 3, 7, 2, 7, 6 }, BottomFace = { 0, 1, 5, 0, 5, 4 };
         private static readonly int[] SideFaces =
             { 0, 2, 1, 0, 3, 2, 4, 5, 6, 4, 6, 7, 1, 2, 6, 1, 6, 5, 0, 4, 7, 0, 7, 3 };
+        private static readonly (int[] Faces, double Shade)[] ColumnFaces =
+            { (TopFace, 1.0), (SideFaces, .72), (BottomFace, .45) };
 
+        // Top, side and bottom meshes of one band share one frozen vertex collection.
         private static void AddShadedColumns(Model3DGroup group, IList<double[]> cells, double size, Color colour)
         {
-            foreach (var face in new[] { (TopFace, 1.0), (SideFaces, .72), (BottomFace, .45) })
+            var positions = ColumnPositions(cells, size);
+            positions.Freeze();
+            foreach (var face in ColumnFaces)
             {
-                var shade = Color.FromRgb((byte)(colour.R * face.Item2), (byte)(colour.G * face.Item2),
-                    (byte)(colour.B * face.Item2));
-                group.Children.Add(Solid(Columns(cells, size, face.Item1), shade));
+                var mesh = new MeshGeometry3D { Positions = positions, TriangleIndices = FaceIndices(cells.Count, face.Faces) };
+                var shade = Color.FromRgb((byte)(colour.R * face.Shade), (byte)(colour.G * face.Shade),
+                    (byte)(colour.B * face.Shade));
+                group.Children.Add(Solid(mesh, shade));
             }
         }
 
         // Cells are (east, north, top, ground): a column from the ground (or 1 m below the top) to the top.
         internal static MeshGeometry3D Columns(IEnumerable<double[]> cells, double size, int[] faces)
         {
-            var mesh = new MeshGeometry3D();
-            double half = size / 2;
-            foreach (var cell in cells)
-            {
-                int start = mesh.Positions.Count;
-                double top = cell[2], bottom = Math.Min(top - 1, cell[3]);
-                double x = cell[0], z = -cell[1];
-                foreach (var corner in new[] { (-1, 0, -1), (1, 0, -1), (1, 1, -1), (-1, 1, -1),
-                    (-1, 0, 1), (1, 0, 1), (1, 1, 1), (-1, 1, 1) })
-                {
-                    mesh.Positions.Add(new Point3D(x + corner.Item1 * half, corner.Item2 == 1 ? top : bottom,
-                        z + corner.Item3 * half));
-                }
-                foreach (int index in faces) { mesh.TriangleIndices.Add(start + index); }
-            }
-            return mesh;
+            var list = cells as IList<double[]> ?? cells.ToList();
+            return new MeshGeometry3D { Positions = ColumnPositions(list, size), TriangleIndices = FaceIndices(list.Count, faces) };
         }
 
-        private void Save(string name, Action<string> write)
+        private static Point3DCollection ColumnPositions(IList<double[]> cells, double size)
+        {
+            int count = cells.Count;
+            var positions = new Point3D[count * 8];
+            double half = size / 2;
+            for (int index = 0; index < count; index++)
+            {
+                var cell = cells[index];
+                double top = cell[2], bottom = Math.Min(top - 1, cell[3]);
+                double x = cell[0], z = -cell[1];
+                double x0 = x - half, x1 = x + half, z0 = z - half, z1 = z + half;
+                int p = index * 8;
+                positions[p] = new Point3D(x0, bottom, z0); positions[p + 1] = new Point3D(x1, bottom, z0);
+                positions[p + 2] = new Point3D(x1, top, z0); positions[p + 3] = new Point3D(x0, top, z0);
+                positions[p + 4] = new Point3D(x0, bottom, z1); positions[p + 5] = new Point3D(x1, bottom, z1);
+                positions[p + 6] = new Point3D(x1, top, z1); positions[p + 7] = new Point3D(x0, top, z1);
+            }
+            return new Point3DCollection(positions);
+        }
+
+        private static Int32Collection FaceIndices(int cellCount, int[] faces)
+        {
+            int faceLength = faces.Length;
+            var indices = new int[cellCount * faceLength];
+            int offset = 0;
+            for (int cell = 0; cell < cellCount; cell++)
+            {
+                int start = cell * 8;
+                for (int index = 0; index < faceLength; index++) { indices[offset++] = start + faces[index]; }
+            }
+            return new Int32Collection(indices);
+        }
+
+        private void SaveObstacles()
         {
             using (var dialog = new WinForms.SaveFileDialog
             {
                 Title = "Save NOMAD 3D map", Filter = "PLY point cloud (*.ply)|*.ply",
-                FileName = name + "-" + DateTime.Now.ToString("yyyyMMdd-HHmmss") + ".ply",
+                FileName = "nomad-obstacles-" + DateTime.Now.ToString("yyyyMMdd-HHmmss") + ".ply",
             })
             {
                 if (dialog.ShowDialog(this) != WinForms.DialogResult.OK) { return; }
-                write(dialog.FileName);
+                UiAsync.Run(null, () => SaveObstacles(dialog.FileName), ObstacleSave);
             }
+        }
+
+        private const string ObstacleSave = "Save of the obstacles";
+        internal async Task SaveObstacles(string path)
+        {
+            // The text of a full map takes 0.3 s, so the pool makes it too.
+            var cells = _map.Mapped(Now());
+            string result = "Saved: " + Path.GetFileName(path);
+            _saveStatus.Text = "Saving…";
+            await Guard.TryAsync(ObstacleSave, () => _files.Run(() => File.WriteAllText(path, ObstacleMemory.Ply(cells))),
+                (name, error) => { result = "Not saved: " + NewFile.Cause(error); NewFile.Notify(name, error); });
+            _saveStatus.Text = result;
         }
     }
 }

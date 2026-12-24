@@ -24,6 +24,13 @@ namespace NOMAD.MissionPlanner
     internal static class PathPlanner
     {
         internal const double CellMeters = .5, RadiusMeters = 30, ClearanceMeters = 1, ComfortMeters = 3;
+        // The oldest position report that a plan uses, link delay included (docs/video.md). An older one gives a hold
+        // until the next report.
+        internal const double MaximumPositionAge = .65;
+        // The later the reports, the later the aircraft turns away from a trunk that comes into view. At 5 m/s with
+        // reports 0.4 s to 0.6 s old, the benchmark hit trunks. With this limit it hit none (docs/video.md).
+        internal static double SpeedLimit(double ageSeconds) => ageSeconds <= .35 ? 1.75 / Math.Max(ageSeconds, .01) :
+            Math.Max(2, 5 - 10 * (ageSeconds - .35));
         internal const double SmoothMeters = 1.5, GoalToleranceMeters = 2;
         internal const double LookaheadSeconds = 1, MinimumLookaheadMeters = 2;
         // Lateral acceleration for a turn ahead: speed <= sqrt(TurnAcceleration * turn radius).
@@ -55,7 +62,9 @@ namespace NOMAD.MissionPlanner
         // north, east: the follow law's velocity after the view limit. goalNorth, goalEast: where it leads, metres
         // from the aircraft. motion: the aircraft's present velocity and acceleration and the previous setpoint,
         // which it still follows for its delay. near: obstacle points as
-        // (north, east) metres from the aircraft. Returns false (and a hold) when no path leaves the aircraft (also
+        // (north, east) metres from the aircraft. The aircraft is where it is now: its report plus the reported
+        // velocity for the age of the report. The stop rule alone starts at the report, because its rollout flies that
+        // time with the setpoints sent before. Returns false (and a hold) when no path leaves the aircraft (also
         // when it is within GoalToleranceMeters of a goal that it cannot see) or an input is not finite.
         // path: (north, east) metres from the aircraft, first point (0, 0).
         internal static bool Plan(double north, double east, double goalNorth, double goalEast, AircraftMotion motion,
@@ -70,9 +79,10 @@ namespace NOMAD.MissionPlanner
                 motion.Sent == null || motion.Sent.Any(sent => sent == null || sent.Length < 3 ||
                 !Finite(sent[0], sent[1], sent[2])) || near != null && near.Any(point => point == null ||
                 point.Length < 2 || !Finite(point[0], point[1]))) { return false; }
+            double speed = Math.Sqrt(north * north + east * east), limit = SpeedLimit(motion.SampleAgeSeconds);
+            if (speed > limit) { north *= limit / speed; east *= limit / speed; speed = limit; }
             plannedNorth = north; plannedEast = east;
             path = new List<double[]> { new[] { 0.0, 0.0 }, new[] { goalNorth, goalEast } };
-            double speed = Math.Sqrt(north * north + east * east);
             if (speed < .05) { return true; }
             if (Away(near, out double awayNorth, out double awayEast))
             {
@@ -90,10 +100,16 @@ namespace NOMAD.MissionPlanner
                 if (!InGrid(goalNorth, goalEast)) { path.Add(new[] { goalNorth, goalEast }); }
                 Pursue(near, path, Math.Min(speed, TurnSpeed(path, speed)), out plannedNorth, out plannedEast);
             }
-            double scale = SafeScale(near, motion, plannedNorth, plannedEast);
+            double scale = SafeScale(FromReport(near, motion), motion, plannedNorth, plannedEast);
             plannedNorth *= scale; plannedEast *= scale;
             return true;
         }
+
+        // Obstacle points around the present place of the aircraft, as metres from its position report.
+        internal static IList<double[]> FromReport(IList<double[]> near, AircraftMotion motion) =>
+            near == null || motion.SampleAgeSeconds == 0 ? near : near.Select(point => new[] {
+                point[0] + motion.VelocityNorth * motion.SampleAgeSeconds,
+                point[1] + motion.VelocityEast * motion.SampleAgeSeconds }).ToList();
 
         // The largest of 1, 3/4, 1/2, 1/4 of the command after which the aircraft can still stop without coming nearer
         // than ClearanceMeters to an obstacle point (or nearer than it already is); else 0, a stop now.
@@ -106,9 +122,20 @@ namespace NOMAD.MissionPlanner
             return 0;
         }
 
-        // True when the aircraft can stop clear after this command, for any response in the Envelope.
-        internal static bool CanStop(IList<double[]> near, AircraftMotion motion, double north, double east) =>
-            CanStop(near, motion, north, east, Envelope);
+        // True when the aircraft can stop clear after this command, for any response in the Envelope. near: metres from
+        // the position report. It must be true for each age that the report can have, in steps of one command: they give
+        // different setpoints that the aircraft did not fly yet.
+        internal static bool CanStop(IList<double[]> near, AircraftMotion motion, double north, double east)
+        {
+            int steps = motion.AgeErrorSeconds < CommandSeconds / 5 ? 0 :
+                (int)Math.Ceiling(motion.AgeErrorSeconds / CommandSeconds - 1e-6);
+            for (int step = 0; step <= steps; step++)
+            {
+                var younger = step == 0 ? motion : motion.Younger(motion.AgeErrorSeconds * step / steps);
+                if (!CanStop(near, younger, north, east, Envelope)) { return false; }
+            }
+            return true;
+        }
 
         internal static bool CanStop(IList<double[]> near, AircraftMotion motion, double north, double east,
             VelocityResponse response) => CanStop(near, motion, north, east, new[] { response, response });
@@ -121,8 +148,11 @@ namespace NOMAD.MissionPlanner
         {
             var states = chain.Select(response => new Rollout(motion, response, north, east)).ToArray();
             var slowest = chain[chain.Length - 1];
+            // The aircraft still flies the setpoints on their way: a stop command can follow a fast one.
+            double commanded = motion.Sent.Select(sent => Math.Sqrt(sent[1] * sent[1] + sent[2] * sent[2]))
+                .Concat(new[] { Math.Sqrt(north * north + east * east) }).Max();
             double speed = Math.Sqrt(motion.VelocityNorth * motion.VelocityNorth +
-                motion.VelocityEast * motion.VelocityEast) + Math.Sqrt(north * north + east * east);
+                motion.VelocityEast * motion.VelocityEast) + commanded;
             double reach = slowest.StopMeters(speed) + ClearanceMeters +
                 speed * (slowest.DelaySeconds + motion.SampleAgeSeconds + motion.HoldSeconds);
             // An aircraft already nearer than ClearanceMeters may leave: its line out may dip EscapeMeters (a grid
@@ -432,7 +462,7 @@ namespace NOMAD.MissionPlanner
     // Slow.DelaySeconds and the one before them: (seconds ago, north, east), oldest first. ArduCopter still flies
     // them in turn. HoldSeconds: how long ArduCopter keeps one setpoint if no other comes (GUID_TIMEOUT, at least
     // CommandSeconds): the stop rule must hold if NOMAD or the link stops after this command. SampleAgeSeconds: the
-    // age of the velocity and position report.
+    // largest age that the velocity and position report can have. AgeErrorSeconds: how much younger it can be.
     internal readonly struct AircraftMotion
     {
         internal double VelocityNorth { get; }
@@ -442,14 +472,19 @@ namespace NOMAD.MissionPlanner
         internal IReadOnlyList<double[]> Sent { get; }
         internal double HoldSeconds { get; }
         internal double SampleAgeSeconds { get; }
+        internal double AgeErrorSeconds { get; }
 
         internal AircraftMotion(double velocityNorth, double velocityEast, double accelerationNorth,
-            double accelerationEast, IReadOnlyList<double[]> sent, double holdSeconds, double sampleAgeSeconds)
+            double accelerationEast, IReadOnlyList<double[]> sent, double holdSeconds, double sampleAgeSeconds,
+            double ageErrorSeconds = 0)
         {
             VelocityNorth = velocityNorth; VelocityEast = velocityEast; AccelerationNorth = accelerationNorth;
             AccelerationEast = accelerationEast; Sent = sent; HoldSeconds = holdSeconds;
-            SampleAgeSeconds = sampleAgeSeconds;
+            SampleAgeSeconds = sampleAgeSeconds; AgeErrorSeconds = ageErrorSeconds;
         }
+
+        internal AircraftMotion Younger(double seconds) => new AircraftMotion(VelocityNorth, VelocityEast, AccelerationNorth,
+            AccelerationEast, Sent, HoldSeconds, Math.Max(0, SampleAgeSeconds - seconds));
 
         // The setpoint the aircraft flies now if it reacts after delaySeconds: the newest one sent at least that long
         // ago. Before any setpoint, a GUIDED copter holds (0, 0).

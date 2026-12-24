@@ -45,6 +45,15 @@ namespace NOMAD.MissionPlanner
         // Its warning names AVOID_MARGIN.
         internal string OtherProximity { get; set; }
         internal double? AvoidMargin { get; set; }
+        // Position reports: the measured seconds between two and their delay; null before they are measured.
+        // PositionProblem: PositionStream.Problem.
+        internal (double Seconds, double Late)? Positions { get; set; }
+        internal string PositionProblem { get; set; }
+        // The camera delay of the video profile (null: no video profile), its text, and why the operator must measure it
+        // (null: it is good).
+        internal int? CameraDelayMs { get; set; }
+        internal string CameraDelayText { get; set; }
+        internal string CameraDelayProblem { get; set; }
     }
 
     // The fly follow or fly to here start checks, in refusal order. Items only fly to here has end in GoToMark; the
@@ -58,6 +67,8 @@ namespace NOMAD.MissionPlanner
         // The slowest depth that the planner bench passes for in-envelope aircraft (docs/video.md). CPU depth (one
         // frame every 0.6-0.7 s) fails this; the GPU modes scan every 0.03-0.2 s.
         internal const double MaximumDepthScanSeconds = .25;
+        // Fly follow and fly to here accept no older picture (MaximumSampleAge, MaximumFrameAge).
+        internal const int MaximumPictureAgeMs = 500;
         internal const string GoToMark = " (fly to here)";
         internal const string Division = "During fly follow and fly to here, NOMAD's planner is the only obstacle " +
             "avoidance. ArduPilot avoidance acts when NOMAD does not command.";
@@ -114,6 +125,7 @@ namespace NOMAD.MissionPlanner
                 "NOMAD or the link stops. Set 0.5 in the Mission Planner parameter page.", unknown));
             items.Add(new PreflightItem("Obstacle avoidance", "NOMAD planner only", "no other avoidance on NOMAD's " +
                 "commands", PreflightState.Warn, Division));
+            if (input.CameraDelayMs.HasValue) { items.Add(CameraDelay(input)); }
             items.Add(Advice("PRX1_TYPE", input.ProximityType, value => value == 2, "2: MAVLink proximity data from NOMAD",
                 "ArduPilot brakes for NOMAD's obstacle points when you fly manually only with PRX1_TYPE = 2 (proximity " +
                 "from MAVLink). Set it in the Mission Planner parameter page."));
@@ -129,8 +141,36 @@ namespace NOMAD.MissionPlanner
                     input.OtherProximity + "). It also brakes at its own margin (" + margin + ") during NOMAD's " +
                     "commands: narrow gaps will hold."));
             }
+            if (input.Positions.HasValue)
+            {
+                var (seconds, late) = input.Positions.Value;
+                items.Add(new PreflightItem("Position reports", string.Format(CultureInfo.InvariantCulture,
+                    "{0:0.#} each second, {1:0.0} s late", 1 / seconds, late),
+                    "0.5 s late or less; NOMAD asks for 10 each second",
+                    input.PositionProblem == null ? PreflightState.Pass : PreflightState.Warn,
+                    (input.PositionProblem ?? "Nothing to do") + "."));
+            }
             return items;
         }
+
+        // Null when a flight command holds at most a tenth of the time: a plan holds while the newest position is older
+        // than PathPlanner.MaximumPositionAge. low: the requests for 10 reports each second did not give them. Before
+        // that is known, this expects 10.
+        internal static string PositionProblem(double seconds, double late, bool low)
+        {
+            const double Asked = .1, Share = .1;
+            bool Holds(double interval) => late + interval - PathPlanner.MaximumPositionAge > Share * interval;
+            if (!Holds(low ? seconds : System.Math.Min(seconds, Asked))) { return null; }
+            return string.Format(CultureInfo.InvariantCulture, "Positions come {0:0.#} times each second, {1:0.0} s " +
+                "late: NOMAD will stop often. ", 1 / seconds, late) + (Holds(Asked) ? "Use a faster telemetry link" :
+                "Increase the Position rate in Mission Planner");
+        }
+
+        // The pose of a picture needs an attitude of the last 0.5 s. seconds: the time between the reports, 0 when they come
+        // as fast as NOMAD asked. Null, or why the commands would hold often.
+        internal static string AttitudeProblem(double late, double seconds) => seconds == 0 || late + seconds <= .5 ? null :
+            string.Format(CultureInfo.InvariantCulture, "Attitude comes {0:0.#} times each second, {1:0.0} s late: " +
+                "NOMAD will stop often. Increase the Attitude rate in Mission Planner", 1 / seconds, late);
 
         // ArduCopter's own name for a custom mode, as in its mode list; the number only for a mode not in the list.
         // Mission Planner's list (Common.getModesList) is empty until it loads the parameter metadata.
@@ -143,6 +183,22 @@ namespace NOMAD.MissionPlanner
             null, "SPORT", "FLIP", "AUTOTUNE", "POSHOLD", "BRAKE", "THROW", "AVOID_ADSB", "GUIDED_NOGPS", "SMART_RTL",
             "FLOWHOLD", "FOLLOW", "ZIGZAG", "SYSTEMID", "AUTOROTATE", "AUTO_RTL", "TURTLE",
         };
+
+        internal const string CameraDelayName = "Camera delay";
+
+        // From the limit on, each picture is older than fly follow and fly to here accept, so they could only hold.
+        private static PreflightItem CameraDelay(FollowPreflightInput input)
+        {
+            bool late = input.CameraDelayMs >= MaximumPictureAgeMs;
+            return new PreflightItem(CameraDelayName, input.CameraDelayText,
+                "measured, below " + MaximumPictureAgeMs + " ms", late ? PreflightState.Fail :
+                input.CameraDelayProblem == null ? PreflightState.Pass : PreflightState.Warn,
+                late ? "The camera delay is " + input.CameraDelayMs + " ms, and NOMAD does not fly with pictures of " +
+                    MaximumPictureAgeMs + " ms or older. Use a smaller jitter buffer or a faster video link. Then " +
+                    "click More → Measure delay." :
+                input.CameraDelayProblem + " With a wrong camera delay, obstacles and the target are in a wrong place " +
+                    "while the aircraft moves. Click More → Measure delay.");
+        }
 
         // A parameter that protects flight NOMAD does not command: a warning, never a refusal.
         private static PreflightItem Advice(string name, double? value, System.Func<double, bool> pass, string required,

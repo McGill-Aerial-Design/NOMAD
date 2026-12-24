@@ -57,8 +57,7 @@ namespace NOMAD.MissionPlanner
         private Button _btnLinks;
         private Button _btnSimulation;
         private Label _aircraftLabel;
-        private readonly PageHeader _pageHeader = new PageHeader
-            { Margin = new System.Windows.Thickness(NOMADTheme.PAD, NOMADTheme.GAP, NOMADTheme.PAD, 0) };
+        private readonly PageHeader _pageHeader = new PageHeader();
         private Control _pageHeaderHost;
 
         // Content views
@@ -76,7 +75,7 @@ namespace NOMAD.MissionPlanner
 
         // Update timer
         private System.Windows.Forms.Timer _updateTimer;
-        // The operator can select a different aircraft. The interval of the other timer is a setting, and it can be 5 s.
+        // An arm state must be new. The interval of the other timer is a setting, and it can be 5 s.
         private readonly System.Windows.Forms.Timer _headerTimer = new System.Windows.Forms.Timer { Interval = 500 };
 
         // Static configuration (set by the plugin before this screen is shown)
@@ -125,6 +124,25 @@ namespace NOMAD.MissionPlanner
         {
             _staticConfig = config;
             _staticConnectionManager = connectionManager;
+            // Also a screen that is not visible: its video would keep the old receiver, and that blocks the new one.
+            foreach (var screen in Screens.ToArray())
+            { Guard.Try("NOMAD screen update", screen.RefreshConfiguration, Guard.Notify); }
+        }
+
+        // The main screen and the pop-out window. UI thread only.
+        private static readonly List<NOMADMainScreen> Screens = new List<NOMADMainScreen>();
+
+        // The operator selected another video input: each window changes now, not at its next update.
+        internal static void RefreshVideoInputs()
+        {
+            foreach (var screen in Screens.ToArray())
+            { Guard.Try("Video input change", screen.RefreshVideoInput, Guard.Notify); }
+        }
+
+        private void RefreshVideoInput()
+        {
+            _dashboardView?.RefreshVideoInput();
+            _videoView?.UpdateData();
         }
 
         // ============================================================
@@ -152,6 +170,7 @@ namespace NOMAD.MissionPlanner
             InitializeUI();
             _headerTimer.Tick += (sender, args) => ShowPageHeader();
 
+            Screens.Add(this);
             // Don't start timer yet - wait for Activate()
         }
 
@@ -247,10 +266,31 @@ namespace NOMAD.MissionPlanner
             if (newView != null)
             {
                 newView.Dock = DockStyle.Fill;
+                // A page with a WpfPage frame has its own header and edge.
+                bool framed = newView is NOMADControlsView;
+                _pageHeaderHost.Visible = !framed;
                 _viewContainer.Controls.Add(newView);
                 _currentView = newView;
+                PlaceHeader();
+                if (framed) { ShowPageHeader(); }
                 if (newView is NOMADSimulationView simulation) { simulation.UpdateData(); }
             }
+        }
+
+        // Puts the title and the edge of a page at the same place as a page with a WpfPage frame.
+        private void PlaceHeader()
+        {
+            if (_currentView is NOMADControlsView) { _viewContainer.Padding = Padding.Empty; return; }
+            double width = _pageHeader.ActualWidth + _pageHeader.Margin.Left + _pageHeader.Margin.Right;
+            // Before the first layout, there is no width.
+            if (_pageHeader.ActualWidth <= 0) { return; }
+            var (edge, top) = WpfPage.TitlePlace(width);
+            _pageHeader.Margin = new System.Windows.Thickness(edge, top, edge, 0);
+            // WPF and WinForms have different units on a screen with a scale. A card has a margin of 4.
+            double unit = _pageHeaderHost.Width / width;
+            int Pixels(double size) => (int)Math.Round(size * unit);
+            _pageHeaderHost.Height = Pixels(top + NOMADTheme.TARGET + NOMADTheme.GAP);
+            _viewContainer.Padding = new Padding(Pixels(edge - 4), Pixels(4), Pixels(edge - 4), Pixels(NOMADTheme.PAD));
         }
 
         private void UpdateSidebarButtonState(string viewName)
@@ -265,8 +305,14 @@ namespace NOMAD.MissionPlanner
             ShowPageHeader();
         }
 
-        // Mission Planner can close the link during the read. That must not stop a change of the page.
-        private void ShowPageHeader() => Guard.Try("Page header", () => _pageHeader.Show(_pageTitle), Guard.Notify);
+        // Mission Planner can change its list of links during the read. That must not stop a change of the page.
+        private void ShowPageHeader() => Guard.Try("Page header", () =>
+        {
+            if (!(_currentView is NOMADControlsView controls)) { _pageHeader.Show(_pageTitle); return; }
+            // This page has its own header. Its state line and its buttons also depend on the arm state.
+            controls.ShowHeader();
+            if (_updateTimer?.Enabled == true) { controls.UpdateData(); }
+        }, Guard.Notify);
 
         // ============================================================
         // Update Timer
@@ -343,14 +389,15 @@ namespace NOMAD.MissionPlanner
         {
             if (disposing)
             {
+                Screens.Remove(this);
                 _updateTimer?.Stop();
                 _updateTimer?.Dispose();
                 _headerTimer.Dispose();
 
+                _videoView?.Dispose();  // First: it ends the flight command, also when a different view fails.
                 _dashboardView?.Dispose();
                 _controlsView?.Dispose();
                 _boundaryView?.Dispose();
-                _videoView?.Dispose();
                 _linksView?.Dispose();
                 _simulationView?.Dispose();
             }

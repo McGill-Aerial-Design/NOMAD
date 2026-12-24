@@ -38,6 +38,7 @@ import collections
 import heapq
 import json
 import math
+import re
 import shutil
 import subprocess
 import sys
@@ -71,7 +72,7 @@ def start(sitl: Path, work: Path, extra: dict) -> subprocess.Popen:
     text = (parm / "copter.parm").read_text()
     params = {**PARAMS, **extra}
     defaults.write_text(text + "".join(f"\n{name} {value}" for name, value in params.items()) + "\n")
-    return subprocess.Popen(
+    process = subprocess.Popen(
         [
             str(executable),
             "--model",
@@ -90,6 +91,48 @@ def start(sitl: Path, work: Path, extra: dict) -> subprocess.Popen:
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
     )
+    try:
+        only_mine(process)
+    except BaseException:
+        process.kill()
+        process.wait(30)
+        raise
+    return process
+
+
+def listeners(ports: set[int]) -> dict[int, set[str]]:
+    """Process ids that listen on each of these TCP ports of this system; "unknown" for a process of another user."""
+    windows = sys.platform == "win32"
+    command = ["netstat", "-ano", "-p", "TCP"] if windows else ["ss", "-Hltnp"]
+    found = {}
+    for line in subprocess.run(command, capture_output=True, text=True, check=True).stdout.splitlines():
+        row = line.split()
+        if windows and not (len(row) == 5 and row[0] == "TCP" and row[2].endswith(":0")):
+            continue
+        port = int(row[1 if windows else 3].rsplit(":", 1)[1])
+        if port in ports:
+            pids = {row[4]} if windows else set(re.findall(r"pid=(\d+)", line)) or {"unknown"}
+            found[port] = found.get(port, set()) | pids
+    return found
+
+
+def only_mine(process: subprocess.Popen) -> None:
+    """Before the first packet: only this SITL may listen on the ports of its instance. Else a run flies another one."""
+    first = 5760 + 10 * INSTANCE
+    deadline = time.monotonic() + 30
+    while time.monotonic() < deadline:
+        found = listeners({first, first + 2, first + 3})
+        others = {port: sorted(pids - {str(process.pid)}) for port, pids in found.items() if pids - {str(process.pid)}}
+        if others:
+            raise RuntimeError(
+                f"SITL instance {INSTANCE} is in use: {others} (port: process ids). Use another --instance."
+            )
+        if process.poll() is not None:
+            raise RuntimeError(f"SITL instance {INSTANCE} ended at its start with code {process.returncode}")
+        if first in found:
+            return
+        time.sleep(0.5)
+    raise RuntimeError(f"SITL instance {INSTANCE} did not listen on port {first} within 30 s")
 
 
 def connect() -> mavutil.mavfile:

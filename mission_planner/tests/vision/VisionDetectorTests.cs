@@ -48,6 +48,7 @@ internal static class VisionDetectorTests
                 Console.WriteLine("PASS: depth checks."); return 0;
             }
             VisionExtractionTests.Run();
+            VisionExtractionTests.FirstTrackingCalls();
             VisualTrackerTests.Run();
             MonocularDepthTests.Run(DepthFixture());
             AirframeSegmenterTests.Run(DepthFixture());
@@ -104,6 +105,7 @@ internal static class VisionDetectorTests
             "Nonfinite output is rejected.");
         Throws<FormatException>(() => YoloXVideoDetector.Decode(new float[1], profile,
             new Size(100, 100), 1, CancellationToken.None), "Wrong output dimensions fail.");
+        CheckYoloXDecodeParity(profile);
         profile.ColorOrder = "RGB";
         Throws<FormatException>(() => profile.Validate(), "Unsupported input color order fails.");
         profile = VisionModelProfile.Builtin();
@@ -312,6 +314,121 @@ internal static class VisionDetectorTests
         output[offset + 2] = width; output[offset + 3] = height;
         output[offset + 4] = score; output[offset + 7] = 1;
     }
+
+    // Compares optimized YoloXVideoDetector.Decode against the old class-loop-first formula on random, NaN/Inf,
+    // out-of-range, exact threshold boundary, ties, and two sequential calls with different data.
+    private static void CheckYoloXDecodeParity(VisionModelProfile profile)
+    {
+        var rng = new Random(9001);
+        int cols = profile.Labels.Length + 5;
+        var frame = new Size(640, 480);
+        for (int pass = 0; pass < 2; pass++)
+        {
+            var data = new float[profile.Rows * cols];
+            for (int r = 0; r < profile.Rows; r++)
+            {
+                int o = r * cols;
+                data[o] = (float)(rng.NextDouble() * 4.0 - 1.0); data[o + 1] = (float)(rng.NextDouble() * 4.0 - 1.0);
+                data[o + 2] = (float)(rng.NextDouble() * 2.0 + 0.2); data[o + 3] = (float)(rng.NextDouble() * 2.0 + 0.2);
+                data[o + 4] = (r % 25 == pass) ? (float)(0.30 + rng.NextDouble() * 0.70) : (float)(rng.NextDouble() * 0.40);
+                for (int c = 0; c < profile.Labels.Length; c++) { data[o + 5 + c] = (float)(rng.NextDouble() * 0.99); }
+            }
+            // Invalid class with low/high objectness, invalid objectness, exact threshold boundary, and exact ties.
+            data[0 * cols + 4] = 0.10f; data[0 * cols + 7] = float.NaN;
+            data[1 * cols + 4] = 0.10f; data[1 * cols + 7] = 1.5f;
+            data[2 * cols + 4] = 0.90f; data[2 * cols + 12] = float.NaN;
+            data[3 * cols + 4] = 0.90f; data[3 * cols + 12] = float.PositiveInfinity;
+            data[4 * cols + 4] = 0.90f; data[4 * cols + 12] = -0.01f;
+            data[5 * cols + 4] = 0.90f; data[5 * cols + 12] = 1.01f;
+            data[6 * cols + 4] = float.NaN; data[6 * cols + 7] = 0.95f;
+            data[7 * cols + 4] = float.PositiveInfinity; data[7 * cols + 7] = 0.95f;
+            data[8 * cols + 4] = -0.1f; data[8 * cols + 7] = 0.95f;
+            data[9 * cols + 4] = 1.1f; data[9 * cols + 7] = 0.95f;
+            data[10 * cols + 4] = profile.ScoreThreshold;
+            for (int c = 0; c < profile.Labels.Length; c++) { data[10 * cols + 5 + c] = 0f; }
+            data[10 * cols + 7] = 1.0f; data[10 * cols + 10] = 1.0f; // Boundary + tie: class 2 wins over class 5.
+            data[11 * cols + 4] = 0.85f;
+            for (int c = 0; c < profile.Labels.Length; c++) { data[11 * cols + 5 + c] = 0.75f; }
+
+            float ratio = pass == 0 ? 0.65f : 1.0f;
+            var expected = ReferenceDecodeYoloX(data, profile, frame, ratio);
+            var actual = YoloXVideoDetector.Decode(data.AsSpan(), profile, frame, ratio, CancellationToken.None);
+            CheckDetectionsEqual(expected, actual, "YoloX Decode pass " + pass);
+        }
+    }
+
+    private static IReadOnlyList<VideoDetection> ReferenceDecodeYoloX(float[] values, VisionModelProfile profile,
+        Size frame, float ratio)
+    {
+        int columns = profile.Labels.Length + 5;
+        var candidates = new List<VideoDetection>();
+        int row = 0;
+        foreach (int stride in profile.Strides)
+        {
+            for (int y = 0; y < profile.InputSize / stride; y++)
+            {
+                for (int x = 0; x < profile.InputSize / stride; x++, row++)
+                {
+                    int offset = row * columns;
+                    int label = 0;
+                    bool invalid = false;
+                    for (int c = 0; c < profile.Labels.Length; c++)
+                    {
+                        float p = values[offset + 5 + c];
+                        if (!VideoDetection.Finite(p) || p < 0 || p > 1) { invalid = true; break; }
+                        if (p > values[offset + 5 + label]) { label = c; }
+                    }
+                    if (invalid) { continue; }
+                    float objectness = values[offset + 4];
+                    float score = objectness * values[offset + 5 + label];
+                    if (!VideoDetection.Finite(objectness) || objectness < 0 || objectness > 1 ||
+                        score < profile.ScoreThreshold || !profile.AllowedClasses.Contains(label)) { continue; }
+                    double cx = (values[offset] + x) * stride / ratio;
+                    double cy = (values[offset + 1] + y) * stride / ratio;
+                    double w = Math.Exp(values[offset + 2]) * stride / ratio;
+                    double h = Math.Exp(values[offset + 3]) * stride / ratio;
+                    if (double.IsNaN(cx) || double.IsInfinity(cx) || double.IsNaN(cy) || double.IsInfinity(cy) ||
+                        double.IsNaN(w) || double.IsInfinity(w) || double.IsNaN(h) || double.IsInfinity(h)) { continue; }
+                    float left = (float)Math.Max(0, Math.Min(frame.Width, cx - w / 2));
+                    float top = (float)Math.Max(0, Math.Min(frame.Height, cy - h / 2));
+                    float right = (float)Math.Max(0, Math.Min(frame.Width, cx + w / 2));
+                    float bottom = (float)Math.Max(0, Math.Min(frame.Height, cy + h / 2));
+                    if (right - left < 1 || bottom - top < 1) { continue; }
+                    candidates.Add(new VideoDetection(label, profile.Labels[label], score,
+                        RectangleF.FromLTRB(left, top, right, bottom)));
+                }
+            }
+        }
+        candidates.Sort((left, right) => right.Confidence.CompareTo(left.Confidence));
+        var selected = new List<VideoDetection>();
+        foreach (var candidate in candidates)
+        {
+            if (!selected.Any(item => item.ClassId == candidate.ClassId &&
+                YoloXVideoDetector.IntersectionOverUnion(item.Bounds, candidate.Bounds) > profile.NmsThreshold))
+            { selected.Add(candidate); }
+            if (selected.Count == 100) { break; }
+        }
+        return selected.AsReadOnly();
+    }
+
+    private static void CheckDetectionsEqual(IReadOnlyList<VideoDetection> expected, IReadOnlyList<VideoDetection> actual,
+        string name)
+    {
+        Check(expected.Count == actual.Count, name + " count mismatch: " + expected.Count + " vs " + actual.Count);
+        for (int i = 0; i < expected.Count; i++)
+        {
+            VideoDetection a = expected[i], b = actual[i];
+            Check(a.ClassId == b.ClassId && a.Label == b.Label &&
+                FloatBits(a.Confidence) == FloatBits(b.Confidence) &&
+                FloatBits(a.Bounds.X) == FloatBits(b.Bounds.X) &&
+                FloatBits(a.Bounds.Y) == FloatBits(b.Bounds.Y) &&
+                FloatBits(a.Bounds.Width) == FloatBits(b.Bounds.Width) &&
+                FloatBits(a.Bounds.Height) == FloatBits(b.Bounds.Height),
+                name + " detection mismatch at index " + i);
+        }
+    }
+
+    private static int FloatBits(float value) => BitConverter.ToInt32(BitConverter.GetBytes(value), 0);
 
     [System.Runtime.InteropServices.DllImport("kernel32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
     private static extern IntPtr LoadLibraryEx(string path, IntPtr file, uint flags);

@@ -271,7 +271,6 @@ namespace NOMAD.MissionPlanner
                 {
                     return await Task.Run(async () =>
                     {
-                        long binding;
                         lock (Gate)
                         {
                             if (!IsCurrent || current?.Invoke() == false)

@@ -50,6 +50,7 @@ namespace NOMAD.MissionPlanner
                     _lblStatus.Text = error is FormatException || error is Newtonsoft.Json.JsonSerializationException
                         ? error.Message : "Video could not start; review the input and try again";
                     _lblStatus.Foreground = WpfTheme.Error;
+                    _surface.InvalidateVisual();
                 }
             }
         }
@@ -59,7 +60,6 @@ namespace NOMAD.MissionPlanner
             ValidateUiThread();
             _playbackRequested = false; ShowPlaybackButton();
             long revision = Interlocked.Increment(ref _playbackRevision);
-            CancelFollow();
             RetireTracking("Video stopped");
             ClearGeo("Geo snapshots cleared: the video stopped.");
             try

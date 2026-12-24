@@ -26,7 +26,7 @@ namespace NOMAD.MissionPlanner
         private readonly Func<IWin32Window, string, DialogResult> _confirm;
         internal Task PendingReview { get; private set; } = Task.CompletedTask;
         // Busy: a review or a request runs. A check does not hold the gesture back.
-        private bool _busy, _checkRuns, _waitingForRelease, _reviewCancelled, _confirming;
+        private bool _busy, _checkRuns, _waitingForRelease, _reviewCancelled, _confirming, _requested;
         private long _generation;
         private uint _mode;
         private string _target, _error;
@@ -98,7 +98,7 @@ namespace NOMAD.MissionPlanner
             {
                 _gesture.Reset();
                 _reviewCancelled = true;
-                if (_waitingForRelease) { _waitingForRelease = _busy = false; }
+                if (_waitingForRelease) { _waitingForRelease = _busy = false; _controller?.EndReview(); }
                 RefreshStatus();
                 return;
             }
@@ -121,7 +121,7 @@ namespace NOMAD.MissionPlanner
             RefreshStatus();
             _error = null;
             try { await _controller.CheckAsync(); }
-            catch (Exception) { _error = "Support could not be verified. No termination sent."; }
+            catch (Exception) { _error = "Support could not be verified."; }
             finally { _checkRuns = false; RefreshStatus(); }
         }
 
@@ -149,6 +149,7 @@ namespace NOMAD.MissionPlanner
         private async Task ConfirmAndRequestAsync()
         {
             _confirming = true;
+            _requested = false;
             _gesture.Reset();
             try
             {
@@ -157,12 +158,23 @@ namespace NOMAD.MissionPlanner
                 if (result != DialogResult.OK) { return; }
                 if (IsDisposed || _shutdown.IsCancellationRequested)
                 { ShowResult("No TERMINATE sent: the page closed before OK." + TerminationController.Advice); return; }
+                _requested = true;
                 var request = _controller.RequestAsync(_generation, _mode);
                 RefreshStatus();
                 ShowResult(await request);
             }
-            catch (Exception) { ShowResult("Termination outcome is uncertain. Inspect aircraft; do not replay."); }
-            finally { _confirming = _busy = false; RefreshStatus(); }
+            catch (Exception)
+            {
+                ShowResult(_requested ? "Termination outcome is uncertain. Inspect aircraft; do not replay." :
+                    "No TERMINATE sent: the review failed." + TerminationController.Advice);
+            }
+            finally
+            {
+                // A request ends its own review. Later, a review of a different page can be open.
+                if (!_requested) { _controller.EndReview(); }
+                _confirming = _busy = false;
+                RefreshStatus();
+            }
         }
 
         // The page can close while the request runs. The operator must still get the result.
@@ -191,7 +203,7 @@ namespace NOMAD.MissionPlanner
             "The aircraft chooses its response. This latches until controller reboot.\n" +
             "This is not a LAND command.\n" +
             $"NOMAD repeats the command for up to {TerminationController.RepeatSeconds} s, until the aircraft shows TERMINATE. " +
-            "A change of mode ends this.";
+            "A change of mode after OK ends this.";
 
         internal void RefreshStatus()
         {
@@ -212,8 +224,9 @@ namespace NOMAD.MissionPlanner
             string summary;
             if (_waitingForRelease) { summary = "Release both Shift keys to review."; }
             else if (_controller?.Requesting == true) { summary = _controller.Status; }
-            else if (_busy) { summary = "Request pending"; }
             else if (_controller?.Observed == true) { summary = "Observed · reboot required"; }
+            // The window with the review or with the result is open. Its text does not change, so the present age is here.
+            else if (_busy) { summary = _requested ? "Request ended · read the result" : "Review open" + (age.HasValue ? " · heartbeat " + age + " s old" : ""); }
             else if (_controller?.CanRequest == true)
             {
                 string old = age.HasValue ? "Heartbeat " + age + " s old" : null;
@@ -221,7 +234,8 @@ namespace NOMAD.MissionPlanner
                     (warning ?? old ?? "Hover") + " · press/release both Shifts to review");
             }
             else if (checking && _controller.Heard) { summary = "Checking support…"; }
-            else if (_controller?.Supported == true) { summary = warning == null ? "Supported · disarmed" : "Disarmed · " + warning; }
+            // Only the header shows the arm state. A second aircraft with the same id can be armed.
+            else if (_controller?.Supported == true) { summary = warning == null ? "Supported · only while armed" : "Only while armed · " + warning; }
             else
             {
                 attention = true;
@@ -240,6 +254,7 @@ namespace NOMAD.MissionPlanner
         {
             IsDisposed = true;
             _reviewCancelled = true;
+            if (_waitingForRelease) { _controller?.EndReview(); }
             _gesture.Reset();
             _timer.Dispose();
         }

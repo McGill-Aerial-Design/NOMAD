@@ -63,7 +63,7 @@ internal static partial class NativeFenceParametersTests
         {
             File.WriteAllText(Path.Combine(metadata, vehicle + ".apm.pdef.xml"),
                 "<paramfile><vehicles><parameters name=\"" + vehicle + "\">" +
-                "<param name=\"" + vehicle + ":FENCE_ENABLE\" humanName=\"Fence enabled\"><values><value code=\"0\">Disabled</value><value code=\"1\">Enabled</value></values></param>" +
+                "<param name=\"" + vehicle + ":FENCE_ENABLE\" humanName=\"Fence enabled\"><values><value code=\"0\">Disabled</value><value code=\"1\">Enabled</value><value code=\"2\">Enabled later</value></values></param>" +
                 "<param name=\"" + vehicle + ":FENCE_MARGIN\" humanName=\"Fence margin\"><field name=\"Range\">0 100</field><field name=\"Units\">m</field></param>" +
                 "<param name=\"" + vehicle + ":FENCE_TYPE\" humanName=\"Fence types\"><field name=\"Bitmask\">0:Altitude,2:Polygon</field></param>" +
                 "<param name=\"" + vehicle + ":FLTMODE1\"><values><value code=\"11\">RTL</value><value code=\"17\">QSTABILIZE</value></values></param>" +
@@ -81,7 +81,7 @@ internal static partial class NativeFenceParametersTests
                 var parameters = Field<IList>(controller, "Parameters");
                 Check(parameters.Count == 3, "Only aircraft-supported fence parameters are exposed");
                 object enabled = parameters.Cast<object>().Single(p => Field<string>(p, "Name") == "FENCE_ENABLE");
-                Check(Field<IList>(enabled, "Options").Count == 2 && Field<string>(enabled, "DisplayName") == "Fence enabled",
+                Check(Field<IList>(enabled, "Options").Count == 3 && Field<string>(enabled, "DisplayName") == "Fence enabled",
                     "Native firmware metadata drives enum values and friendly labels");
                 object types = parameters.Cast<object>().Single(p => Field<string>(p, "Name") == "FENCE_TYPE");
                 Check((bool)Call(types, "Allows", 5f) && !(bool)Call(types, "Allows", 2f), "Metadata bit positions validate masks");
@@ -131,9 +131,155 @@ internal static partial class NativeFenceParametersTests
                     "Profile retirement during native write prevents readback claims and all remaining writes");
             }
         }
+        TestApplyResult();
         TestTermination(directory);
         TestUnreadTermination();
         Output.GetMethod("Shutdown", Static).Invoke(null, null);
+    }
+
+    // The operator confirms the changes. The aircraft holds its first answer until the test did the next step, so the
+    // order of the steps does not depend on the speed of the computer.
+    private static void TestApplyResult()
+    {
+        bool install = WindowsFormsSynchronizationContext.AutoInstall; var context = SynchronizationContext.Current;
+        WindowsFormsSynchronizationContext.AutoInstall = false;
+        SynchronizationContext.SetSynchronizationContext(new WindowsFormsSynchronizationContext());
+        var previous = NotificationService.Shared;
+        try
+        {
+            using (var service = NotificationService.Shared = new NotificationService())
+            {
+                string text = ApplyOnPage(service, "", close: true, out var values);
+                Check(text.StartsWith("Info Fence: Synthetic Fence peer (system 201, component 42): Verified 2") && values["FENCE_MARGIN"] == 4 &&
+                    values["FENCE_ENABLE"] == 1, "The confirmed changes end after the page closed, with one result: FENCE_ENABLE=" +
+                    values["FENCE_ENABLE"] + ", " + text);
+                // Two equal results in a short time are two notifications.
+                foreach (bool close in new[] { true, true, false })
+                {
+                    text = ApplyOnPage(service, "arm", close, out values);
+                    Check(text.StartsWith("Warning Fence: Synthetic Fence peer (system 201, component 42): Stopped at FENCE_MARGIN") &&
+                        text.Contains("The fence can be off") && !text.Contains(" | ") && values["FENCE_ENABLE"] == 0,
+                        "An aircraft that arms stops the writes, with one warning (page closed: " + close + "): " + text);
+                }
+                foreach (bool close in new[] { false, true })
+                {
+                    text = ApplyOnPage(service, "shutdown", close, out values);
+                    Check(text.StartsWith("Warning Fence: Synthetic Fence peer (system 201, component 42): Stopped at FENCE_MARGIN; 0 setting(s)") &&
+                        !text.Contains(" | ") && values["FENCE_ENABLE"] == 0,
+                        "The end of Mission Planner stops the writes (page closed: " + close + "): " + text);
+                }
+            }
+        }
+        finally
+        {
+            NotificationService.Shared = previous;
+            SynchronizationContext.SetSynchronizationContext(context); WindowsFormsSynchronizationContext.AutoInstall = install;
+        }
+        // Writes that are not verified. "Can be off" is only for a fence that this Apply turns off or had to turn on.
+        foreach (var (before, name, value, off) in new[] { (1, "FENCE_ENABLE", 0, true), (1, "FENCE_ENABLE", 2, false),
+            (0, "FENCE_ENABLE", 1, true), (0, "FENCE_MARGIN", 5, false) })
+        {
+            string text = Unverified(before, name, value, null);
+            Check(text.Contains("Stopped at " + name) && text.Contains(name + " may have changed") && text.Contains("The fence can be off") == off,
+                $"FENCE_ENABLE={before} on the aircraft and a write of {name}={value} that is not verified: " + text);
+        }
+        string other = Unverified(1, "FENCE_ENABLE", 2, 0);
+        Check(other.Contains("changed from 1 to 0") && !other.Contains("may have changed"), "A different ground station turned the fence off: " + other);
+    }
+
+    // now: the value of FENCE_ENABLE that the aircraft gets from a different ground station after the read.
+    private static string Unverified(int before, string name, int value, int? now)
+    {
+        using (var peer = new Peer())
+        {
+            peer.Values["FENCE_ENABLE"] = before; peer.Load(new Dictionary<string, float>());
+            peer.Controller = (IDisposable)Create("FenceParameters", peer.Config);
+            peer.Finish((Task)Call(peer.Controller, "ReadAsync", (object)null));
+            peer.Heartbeat(false); peer.Pump(40);
+            peer.IgnoreValue = true;
+            if (now.HasValue) { peer.Values["FENCE_ENABLE"] = now.Value; }
+            return peer.Apply(new Dictionary<string, float> { [name] = value });
+        }
+    }
+
+    // Applies two settings on a page. After the first write goes out, "arm" arms the aircraft and "shutdown" ends Mission
+    // Planner. Then a second page reads and writes with the same input. Returns the new Fence notifications.
+    private static string ApplyOnPage(NotificationService service, string step, bool close, out Dictionary<string, float> values)
+    {
+        object input = Create("FenceSetupInput");
+        using (var answer = new ManualResetEventSlim())
+        using (var end = new CancellationTokenSource())
+        using (var peer = new Peer())
+        using (var form = new Form { ShowInTaskbar = false, StartPosition = FormStartPosition.Manual,
+            Location = new System.Drawing.Point(-20000, -20000), ClientSize = new System.Drawing.Size(900, 700) })
+        using (var view = (UserControl)Create("NativeFenceSetupView", end.Token, input, peer.Config))
+        using (var second = (UserControl)Create("NativeFenceSetupView", end.Token, input, peer.Config))
+        {
+            void Wait(Func<bool> done, string step)
+            {
+                var clock = Stopwatch.StartNew();
+                while (!done() && clock.ElapsedMilliseconds < 12000) { peer.Pump(5); Application.DoEvents(); }
+                Check(done(), "The Fence page did not " + step + " before its deadline");
+            }
+            view.Dock = second.Dock = DockStyle.Fill; form.Controls.Add(view); form.Controls.Add(second); form.Show();
+            int questions = 0;
+            void Read(UserControl page)
+            {
+                peer.Heartbeat(false); peer.Pump(40);
+                var read = (Task)Call(page, "ReadSettings", peer.Config); Wait(() => read.IsCompleted, "read"); read.GetAwaiter().GetResult();
+            }
+            foreach (var page in new[] { second, view })
+            {
+                Read(page);
+                Editor<Wpf.TextBox>(page, "FENCE_MARGIN").Text = page == view ? "4" : "9";
+                page.GetType().GetProperty("Confirm", Hidden).SetValue(page, new Func<string, bool>(text => { questions++; return true; }));
+            }
+            Editor<Wpf.ComboBox>(view, "FENCE_ENABLE").SelectedValue = 1;
+            int writes = 0;
+            var told = new List<string>();
+            EventHandler<NotificationEventArgs> onAdded = (sender, args) =>
+            {
+                var item = args.Notification;
+                if (item.Title.StartsWith("Fence")) { told.Add(item.Severity + " " + item.Title + ": " + item.Message); }
+            };
+            service.NotificationAdded += onAdded;
+            peer.OnWrite = name =>
+            {
+                if (Interlocked.Increment(ref writes) > 1) { return; }
+                answer.Wait(10000);
+                if (step == "arm") { peer.Heartbeat(true); }
+            };
+            peer.Heartbeat(false); peer.Pump(40);
+            var apply = (Task)Call(view, "ApplySettings");
+            Wait(() => Volatile.Read(ref writes) > 0, "send the first setting");
+            var other = (Task)Call(second, "ApplySettings");
+            Check(other.IsCompleted && questions == 1 && Field<Wpf.TextBlock>(second, "_parameterStatus").Text.StartsWith("NOMAD still writes"),
+                "A second page starts to write during the writes of the first page.");
+            Field<Wpf.TextBlock>(second, "_parameterStatus").Text = "";
+            var reread = (Task)Call(second, "ReadSettings", peer.Config);
+            Check(reread.IsCompleted && Field<IDictionary>(second, "_editors").Count == 3 &&
+                Field<Wpf.TextBlock>(second, "_parameterStatus").Text.StartsWith("NOMAD still writes"),
+                "A second page starts to read during the writes of the first page.");
+            Wait(() => reread.IsCompleted, "end the second read");
+            if (close) { view.Dispose(); } else { view.BringToFront(); }
+            if (step == "shutdown") { end.Cancel(); }
+            answer.Set();
+            Wait(() => apply.IsCompleted, "end the writes"); apply.GetAwaiter().GetResult();
+            Check(peer.Values["FENCE_MARGIN"] == 4, "The second page wrote its value.");
+            values = new Dictionary<string, float>(peer.Values);
+            service.NotificationAdded -= onAdded;
+            if (step != "shutdown")
+            {
+                Check(close || Field<Wpf.Button>(view, "_read").IsEnabled && Field<Wpf.Button>(view, "_apply").IsEnabled,
+                    "The open page stays locked after its result.");
+                peer.OnWrite = null; Read(second);
+                Editor<Wpf.TextBox>(second, "FENCE_MARGIN").Text = "9";
+                other = (Task)Call(second, "ApplySettings"); Wait(() => other.IsCompleted, "end the next writes"); other.GetAwaiter().GetResult();
+                Check(peer.Values["FENCE_MARGIN"] == 9 && Field<object>(input, "Applying") == null,
+                    "The next Read and Apply with the same input do not work: " + Field<Wpf.TextBlock>(second, "_parameterStatus").Text);
+            }
+            return string.Join(" | ", told);
+        }
     }
 
     private static void TestTermination(string directory)
@@ -436,16 +582,25 @@ internal static partial class NativeFenceParametersTests
             int packets = peer.Packets;
             var missions = peer.Connection.MAV.wps;
             var fences = peer.Connection.MAV.fencepoints;
+            var previous = NotificationService.Shared;
+            using (var service = NotificationService.Shared = new NotificationService())
             using (var drafts = (IDisposable)Create("NativePlanDrafts", planner))
             {
+                // The newest message, and the list is empty for the next step.
+                string Told()
+                { string text = service.Notifications.FirstOrDefault()?.Message ?? "nothing"; service.ClearAll(); return text; }
                 peer.Connection.giveComport = true;
                 Check(!(bool)Call(drafts, "SelectFence") &&
                     (MAVLink.MAV_MISSION_TYPE)planner.cmb_missiontype.SelectedItem == MAVLink.MAV_MISSION_TYPE.MISSION,
                     "Busy native request refuses automatic switching before editor mutation");
+                string told = Told();
+                Check(told == "nothing", "The Fence page shows its own error, so Plan gives no notification: " + told);
                 planner.cmb_missiontype.SelectedItem = MAVLink.MAV_MISSION_TYPE.FENCE;
                 Check((MAVLink.MAV_MISSION_TYPE)planner.cmb_missiontype.SelectedItem == MAVLink.MAV_MISSION_TYPE.MISSION &&
                     Convert.ToDouble(planner.Commands.Rows[0].Cells[1].Value) == 7,
                     "Busy native request refuses manual switching and preserves Mission rows");
+                told = Told();
+                Check(told.Contains("wait for the native request"), "A refused change of the Plan type tells the operator why: " + told);
                 peer.Connection.giveComport = false;
                 Check((bool)Call(drafts, "SelectFence"), "Actual native combo/handler selects Fence");
                 planner.AddCommand(MAVLink.MAV_CMD.FENCE_POLYGON_VERTEX_INCLUSION, 3, 0, 0, 0, 4, 3, 0);
@@ -486,6 +641,8 @@ internal static partial class NativeFenceParametersTests
                 Check(peer.Packets == packets && peer.Writes == writes && ReferenceEquals(peer.Connection.MAV.wps, missions) && missions.Count == 0 &&
                     ReferenceEquals(peer.Connection.MAV.fencepoints, fences) && fences.Count == 0,
                     "Mode switching preserves aircraft caches and emits zero parameter writes");
+                told = Told();
+                Check(told == "nothing", "A change of the Plan type that keeps all rows gives no notification: " + told);
                 planner.quickadd = true;
                 Check(!(bool)Call(drafts, "SelectFence") &&
                     (MAVLink.MAV_MISSION_TYPE)planner.cmb_missiontype.SelectedItem == MAVLink.MAV_MISSION_TYPE.RALLY,
@@ -507,7 +664,82 @@ internal static partial class NativeFenceParametersTests
                 planner.cmb_missiontype.SelectedItem = MAVLink.MAV_MISSION_TYPE.MISSION;
                 Check(planner.Commands.Rows.Cast<DataGridViewRow>().Count(row => !row.IsNewRow) == 0,
                     "Retired generation never restores a previous Mission draft");
+                planner.cmb_missiontype.SelectedItem = MAVLink.MAV_MISSION_TYPE.FENCE;
+                planner.AddCommand(MAVLink.MAV_CMD.FENCE_POLYGON_VERTEX_INCLUSION, 3, 0, 0, 0, 4, 3, 0);
+                Told();
+                Output.GetMethod("Initialize", Static).Invoke(null, new object[] { peer.Config });
+                planner.cmb_missiontype.SelectedItem = MAVLink.MAV_MISSION_TYPE.MISSION;
+                told = Told();
+                Check(told.Contains("connection changed") && told.Contains("discarded its Fence rows"),
+                    "A fence that the change of the connection discards is named to the operator: " + told);
+                planner.cmb_missiontype.SelectedItem = MAVLink.MAV_MISSION_TYPE.FENCE;
+                told = Told();
+                Check(told == "nothing", "The loss is told one time: " + told);
+                // A change of the connection: Mission Planner keeps the rows on screen, and NOMAD tells it at once.
+                _ = planner.Handle;
+                void Reconnect(bool otherThread = false)
+                {
+                    foreach (bool readOnly in new[] { true, false })
+                    {
+                        peer.Connection.ReadOnly = readOnly;
+                        ThreadStart notice = () => _ = Output.GetProperty("PlanGeneration", Static).GetValue(null);
+                        if (otherThread) { var thread = new Thread(notice); thread.Start(); thread.Join(); } else { notice(); }
+                        Application.DoEvents();
+                    }
+                }
+                void Clear() { planner.quickadd = true; planner.Commands.Rows.Clear(); planner.quickadd = false; }
+                int Rows() => planner.Commands.Rows.Cast<DataGridViewRow>().Count(row => !row.IsNewRow);
+                void Draw() => planner.AddCommand(MAVLink.MAV_CMD.FENCE_POLYGON_VERTEX_INCLUSION, 3, 0, 0, 0, 4, 3, 0);
+                void Choose(MAVLink.MAV_MISSION_TYPE type) => planner.cmb_missiontype.SelectedItem = type;
+                Clear(); Draw();
+                Choose(MAVLink.MAV_MISSION_TYPE.RALLY); planner.AddCommand(MAVLink.MAV_CMD.RALLY_POINT, 0, 0, 0, 0, 8, 7, 40); Told();
+                Reconnect();
+                int messages = service.Notifications.Count; told = Told();
+                Check(messages == 1 && told.Contains("discarded its Fence rows") && told.Contains("The Rally rows on screen") && Rows() == 1,
+                    $"A new connection tells the loss at once, one time ({messages}): " + told);
+                Choose(MAVLink.MAV_MISSION_TYPE.FENCE); told = Told();
+                Check(told.Contains("discarded its Rally rows"), "The rows from before the change are discarded: " + told);
+                Clear(); Draw(); Choose(MAVLink.MAV_MISSION_TYPE.RALLY); planner.AddCommand(MAVLink.MAV_CMD.RALLY_POINT, 0, 0, 0, 0, 8, 7, 40);
+                Reconnect(); Choose(MAVLink.MAV_MISSION_TYPE.FENCE);
+                messages = service.Notifications.Count; Told();
+                Check(messages == 2, "The second loss removed the first one from the list: " + messages);
+                Clear(); Draw(); Reconnect(); Told();
+                Clear(); Draw();
+                Choose(MAVLink.MAV_MISSION_TYPE.MISSION); Choose(MAVLink.MAV_MISSION_TYPE.FENCE); told = Told();
+                Check(told == "nothing" && Rows() == 1, $"A fence that is drawn after the change stays, also with equal values: rows={Rows()}, {told}");
+                Clear(); Draw(); Reconnect(otherThread: true); told = Told();
+                Check(told.Contains("The Fence rows on screen"), "A change that a different thread reports is told: " + told);
+                // The operator changes a part of the rows after the connection change.
+                Clear(); Draw(); Draw(); Reconnect(); Told();
+                planner.Commands.Rows.RemoveAt(0);
+                Choose(MAVLink.MAV_MISSION_TYPE.MISSION); told = Told();
+                Check(told.Contains("Fence rows are partly from before the connection change"), "Old rows in a changed fence are told: " + told);
+                Choose(MAVLink.MAV_MISSION_TYPE.FENCE); told = Told();
+                Check(told == "nothing" && Rows() == 1, $"The changed fence stays, and the warning comes one time: rows={Rows()}, {told}");
+                // The connection changes during the native switch.
+                string Titles() { string all = ""; foreach (var item in service.Notifications) { all += item.Title + "; "; } service.ClearAll(); return all; }
+                foreach (bool fails in new[] { false, true })
+                {
+                    Choose(MAVLink.MAV_MISSION_TYPE.FENCE); Clear(); Draw(); Told();
+                    bool once = true;
+                    DataGridViewRowsRemovedEventHandler onSwitch = (sender, args) =>
+                    {
+                        if (!once) { return; }
+                        once = false;
+                        Output.GetMethod("Initialize", Static).Invoke(null, new object[] { peer.Config });
+                        if (fails) { throw new InvalidOperationException("Synthetic native failure"); }
+                    };
+                    planner.Commands.RowsRemoved += onSwitch;
+                    Choose(MAVLink.MAV_MISSION_TYPE.RALLY);
+                    planner.Commands.RowsRemoved -= onSwitch;
+                    var type = (MAVLink.MAV_MISSION_TYPE)planner.cmb_missiontype.SelectedItem;
+                    string titles = Titles();
+                    Check(!once && type == (fails ? MAVLink.MAV_MISSION_TYPE.FENCE : MAVLink.MAV_MISSION_TYPE.RALLY) && Rows() == 0 &&
+                        titles.Contains("Plan discarded Fence rows") && titles.Contains("Plan type not changed") == fails,
+                        $"A connection change in the native switch keeps no old rows (fails={fails}): {type}, rows={Rows()}, {titles}");
+                }
             }
+            NotificationService.Shared = previous;
             timer.Stop();
         }
     }
@@ -531,6 +763,9 @@ internal static partial class NativeFenceParametersTests
         internal IDisposable Controller;
         internal int Writes, Packets, ModeRequests, OtherCommands;
         internal volatile bool LoseAnswers;
+        // The aircraft does not answer the next request for this setting.
+        internal volatile string LoseOnce;
+        internal uint Mode;
         internal Action<string> OnWrite;
         internal bool IgnoreValue, RetireAfterWrite, LowerLimitAfterWrite;
         internal bool Announce = true, Selectable = true;
@@ -670,8 +905,11 @@ internal static partial class NativeFenceParametersTests
             _armedState = armed;
             Send(MAVLink.MAVLINK_MSG_ID.HEARTBEAT, new MAVLink.mavlink_heartbeat_t
             { autopilot = (byte)MAVLink.MAV_AUTOPILOT.ARDUPILOTMEGA, type = (byte)AircraftType,
-                base_mode = (byte)(armed ? 129 : 1), mavlink_version = 3 });
+                base_mode = (byte)(armed ? 129 : 1), custom_mode = Mode, mavlink_version = 3 });
         }
+        // The time since the aircraft started.
+        internal void Clock(uint milliseconds) =>
+            Send(MAVLink.MAVLINK_MSG_ID.ATTITUDE, new MAVLink.mavlink_attitude_t { time_boot_ms = milliseconds });
         internal void Load(IDictionary<string, float> values)
         {
             foreach (var pair in values) { Values[pair.Key] = pair.Value; }

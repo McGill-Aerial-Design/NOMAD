@@ -89,18 +89,26 @@ internal static partial class PluginUiTests
         VideoSourceCalibration(directory);
         ModelCatalogNavigation(directory);
         MapViewerRender(directory);
+        MapViewerAsyncRefresh();
         var padded = new System.Windows.Controls.Grid { Margin = new System.Windows.Thickness(12) };
         using (var bridge = WpfUi.Host(padded))
         { Check(padded.Margin == new System.Windows.Thickness(12), "The native bridge removed the WPF page padding."); }
         ThemeContrast();
+        ArmTable();
         Check(!System.Windows.Input.KeyboardNavigation.GetIsTabStop(new JoystickPad(0)), "Tab stops at the pad, which has no function for a key.");
+        ArmAcrossLinks();
+        ArmWithoutScreen();
+        ArmWithPlugin();
+        OwnSimulation(directory);
         HeaderOnScreen();
         LongMenu();
         FieldLabels();
         Theme(directory);
+        SettingsWarning(directory);
         SettingsInputPause();
         GimbalScreenAxes();
         GimbalPreferenceFailure(directory);
+        HeldArrowKeyMovesNoControl();
         GimbalSelectedModeAtOpen();
         RefusedGimbalClickNotifies();
         TerminationInstructionFits();
@@ -541,6 +549,12 @@ internal static partial class PluginUiTests
             IntPtr after = GetForegroundWindow();
             Check(KeptForeground(foreground, after), "Gimbal screen fixture took foreground focus: " + Describe(after));
             ((System.Windows.Forms.Timer)type.GetField("_streamTimer", Hidden).GetValue(window)).Stop();
+            // A change of camera applies the profile again.
+            ((System.Windows.Controls.Slider)type.GetField("_trkRate", Hidden).GetValue(window)).Value = 10;
+            GimbalController.ApplyProfile(config);
+            Check(GimbalController.MaxRateDegSec == 10, "A change of camera set the gimbal rate of the window from 10 to " +
+                GimbalController.MaxRateDegSec + " deg/s.");
+            GimbalController.MaxRateDegSec = 60;
             var pad = (System.Windows.FrameworkElement)type.GetField("_pad", Hidden).GetValue(window);
             Check((string)pad.GetType().GetProperty("HorizontalLabel", Hidden).GetValue(pad) == "Roll" &&
                 (string)pad.GetType().GetProperty("VerticalLabel", Hidden).GetValue(pad) == "Yaw" &&
@@ -617,6 +631,95 @@ internal static partial class PluginUiTests
         }
     }
 
+    [DllImport("user32.dll")]
+    private static extern IntPtr SendMessage(IntPtr window, int message, IntPtr word, IntPtr value);
+
+    [DllImport("user32.dll")]
+    private static extern bool SetKeyboardState(byte[] keys);
+
+    private static bool PumpUntil(Func<bool> done, int milliseconds)
+    {
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        while (!done())
+        {
+            if (clock.ElapsedMilliseconds >= milliseconds) { return false; }
+            Application.DoEvents(); System.Threading.Thread.Sleep(20);
+        }
+        return true;
+    }
+
+    // While the arrow keys move the gimbal, the control with the focus must not get them, also when a key is held.
+    private static void HeldArrowKeyMovesNoControl()
+    {
+        var profiles = new NOMADProfiles(new NOMADConfig { AircraftName = "Held key fixture", GimbalArrowKeysEnabled = true });
+        OutputController.Initialize(profiles.Selected.Config);
+        GimbalController.ApplyProfile(profiles.Selected.Config);
+        var names = new object[] { "One", "Two", "Three", "Four" };
+        using var host = new InactiveRenderForm { ClientSize = new Size(300, 500), StartPosition = FormStartPosition.Manual,
+            Location = new Point(-20000, -20000), ShowInTaskbar = false };
+        var bar = new TrackBar { Maximum = 100, Value = 50, Top = 0 };
+        var combo = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Top = 60 };
+        combo.Items.AddRange(names); combo.SelectedIndex = 0;
+        var list = new ListBox { Top = 100, Height = 80 };
+        list.Items.AddRange(names); list.SelectedIndex = 0;
+        var number = new NumericUpDown { Maximum = 100, Value = 50, Top = 200 };
+        var slider = new System.Windows.Controls.Slider { Maximum = 100, Value = 50 };
+        var wpfCombo = new System.Windows.Controls.ComboBox { ItemsSource = names, SelectedIndex = 0 };
+        var wpfList = new System.Windows.Controls.ListBox { ItemsSource = names, SelectedIndex = 0 };
+        var panel = new System.Windows.Controls.StackPanel();
+        panel.Children.Add(slider); panel.Children.Add(wpfCombo); panel.Children.Add(wpfList);
+        var element = new System.Windows.Forms.Integration.ElementHost { Child = panel, Bounds = new Rectangle(0, 240, 280, 240) };
+        host.Controls.AddRange(new Control[] { bar, combo, list, number, element });
+        try
+        {
+            IntPtr foreground = GetForegroundWindow();
+            host.Show(); Application.DoEvents();
+            wpfList.UpdateLayout();
+            IntPtr Wpf(System.Windows.UIElement target)
+            {
+                element.Focus(); target.Focus();
+                return ((System.Windows.Interop.HwndSource)System.Windows.PresentationSource.FromVisual(target)).Handle;
+            }
+            var moved = new List<string>();
+            foreach (var item in new (string Name, Keys Key, Func<IntPtr> Focus, Func<double> Value)[]
+            {
+                ("slider", Keys.Right, () => bar.Handle, () => bar.Value),
+                ("combo box", Keys.Down, () => combo.Handle, () => combo.SelectedIndex),
+                ("list", Keys.Down, () => list.Handle, () => list.SelectedIndex),
+                ("number box", Keys.Up, () => number.Controls[1].Handle, () => (double)number.Value),
+                ("WPF slider", Keys.Right, () => Wpf(slider), () => slider.Value),
+                ("WPF combo box", Keys.Down, () => Wpf(wpfCombo), () => wpfCombo.SelectedIndex),
+                ("WPF list", Keys.Down, () => Wpf((System.Windows.UIElement)wpfList.ItemContainerGenerator.ContainerFromIndex(
+                    wpfList.SelectedIndex)), () => wpfList.SelectedIndex),
+            })
+            {
+                // An extended key that is held: bits 24 and 30.
+                void Repeat()
+                {
+                    IntPtr target = item.Focus();
+                    Application.DoEvents();
+                    // Shift, Ctrl or Alt of the real keyboard would change the key. The next message pump reads them again, so
+                    // the message goes to the filters and the control without a pump.
+                    var keyboard = new byte[256];
+                    SetKeyboardState(keyboard);
+                    var message = Message.Create(target, 0x0100, (IntPtr)item.Key, (IntPtr)(1L | 1L << 24 | 1L << 30));
+                    if (!Application.FilterMessage(ref message)) { SendMessage(target, message.Msg, message.WParam, message.LParam); }
+                    Application.DoEvents();
+                }
+                double before = item.Value();
+                Repeat();
+                Check(item.Value() != before, "The fixture key does not move the " + item.Name + ".");
+                before = item.Value();
+                using (new GimbalArrowKeyFilter(profiles)) { Repeat(); Repeat(); }
+                if (item.Value() != before) { moved.Add(item.Name + " from " + before + " to " + item.Value()); }
+            }
+            Check(moved.Count == 0, "A held arrow key of the gimbal also moved: " + string.Join(", ", moved) + ".");
+            IntPtr after = GetForegroundWindow();
+            Check(KeptForeground(foreground, after), "The held key fixture took the foreground focus: " + Describe(after));
+        }
+        finally { host.Close(); OutputController.Shutdown(); }
+    }
+
     private static void GimbalPreferenceFailure(string directory)
     {
         string blocker = Path.Combine(directory, "profile-parent-blocker");
@@ -635,10 +738,11 @@ internal static partial class PluginUiTests
         try
         {
             var checkbox = (System.Windows.Controls.CheckBox)typeof(GimbalJoystickWindow).GetField("_chkArrowKeys", Hidden).GetValue(window);
-            checkbox.IsChecked = true;
-            Check(checkbox.IsChecked != true && !GimbalArrowKeyFilter.Enabled && !profiles.Selected.Config.GimbalArrowKeysEnabled &&
-                service.Notifications.Count == 1 && service.Notifications[0].Severity == NotificationSeverity.Warning,
-                "Failed keyboard-preference save escaped the UI, retained a false checkbox, or hid its warning.");
+            checkbox.IsChecked = true; Check(profiles.Files.Wait(10000), "The arrow keys still wait for their file.");
+            Check(checkbox.IsChecked == true && GimbalArrowKeyFilter.Enabled && profiles.Selected.Config.GimbalArrowKeysEnabled &&
+                service.Notifications.Count == 1 && service.Notifications[0].Severity == NotificationSeverity.Warning &&
+                service.Notifications[0].Message.StartsWith("It is used now, but not saved: "),
+                "A failed save refused the arrow keys, or hid its warning.");
             Capture(window, directory, "gimbal-save-failure.png", window.Size);
             using var notifications = new NotificationPanel(service);
             Capture(notifications, directory, "gimbal-save-warning.png", new Size(450, 260));
@@ -646,15 +750,42 @@ internal static partial class PluginUiTests
             typeof(NOMADProfiles).GetField("_path", Hidden).SetValue(profiles, validPath);
             bool saving = true;
             filter.CanSave = () => !saving;
-            checkbox.IsChecked = true;
-            Check(checkbox.IsChecked != true && !GimbalArrowKeyFilter.Enabled && !profiles.Selected.Config.GimbalArrowKeysEnabled &&
+            checkbox.IsChecked = false;
+            Check(checkbox.IsChecked == true && GimbalArrowKeyFilter.Enabled && profiles.Selected.Config.GimbalArrowKeysEnabled &&
                 !File.Exists(validPath), "A concurrent save admitted a keyboard preference or changed its UI state.");
             saving = false;
-            checkbox.IsChecked = true;
-            Check(checkbox.IsChecked == true && GimbalArrowKeyFilter.Enabled &&
-                NOMADProfiles.LoadFromPaths(validPath, validPath + ".bak").Selected.Config.GimbalArrowKeysEnabled,
+            checkbox.IsChecked = false; Check(profiles.Files.Wait(10000), "The arrow keys still wait for their file.");
+            Check(checkbox.IsChecked == false && !GimbalArrowKeyFilter.Enabled &&
+                !NOMADProfiles.LoadFromPaths(validPath, validPath + ".bak").Selected.Config.GimbalArrowKeysEnabled,
                 "Keyboard preference could not be retried after the other save completed.");
+            Check(!service.Notifications.Any(item => item.Title.StartsWith("Arrow keys changed.")),
+                "The warning stayed after the save.");
             Capture(window, directory, "gimbal-save-recovered.png", window.Size);
+            // The rate goes into the file by itself, also when the window closes before the save.
+            float Saved() => NOMADProfiles.LoadFromPaths(validPath, validPath + ".bak").Selected.Config.JoystickGimbalMaxRateDegSec;
+            var rate = (System.Windows.Controls.Slider)typeof(GimbalJoystickWindow).GetField("_trkRate", Hidden).GetValue(window);
+            float first = Saved();
+            GimbalController.MaxRateDegSec = 33.3f;
+            Check(rate.Value == 33 && !PumpUntil(() => Saved() != first, 1200) && GimbalController.MaxRateDegSec == 33.3f,
+                "The slider changed or saved a rate that came from the profile: " + GimbalController.MaxRateDegSec + ", " + Saved());
+            GimbalController.MaxRateDegSec = first;
+            saving = true;
+            rate.Value = 31; rate.Value = 32;
+            window.Close();
+            PumpUntil(() => false, 1200);
+            Check(Saved() == first, "The rate was saved during another save.");
+            saving = false;
+            Check(PumpUntil(() => Saved() == 32, 5000), "The file has the gimbal rate " + Saved() + " deg/s, not 32.");
+            Check(!service.Notifications.Any(item => item.Title.StartsWith("Gimbal rate")), "The save of the rate gave a notification.");
+
+            void Stop() => typeof(NOMADPlugin).GetMethod("StopCustomControls", Hidden).Invoke(new NOMADPlugin(), null);
+            rate.Value = 34;
+            Stop();
+            Check(PumpUntil(() => Saved() == 34, 5000), "The end of the plugin lost the gimbal rate: " + Saved());
+            saving = true; rate.Value = 35;
+            Stop();
+            saving = false;
+            Check(!PumpUntil(() => Saved() != 34, 1200), "A stopped plugin saved the gimbal rate " + Saved());
         }
         finally { window.Close(); OutputController.Shutdown(); NotificationService.Shared = previous; }
     }
@@ -748,8 +879,9 @@ internal static partial class PluginUiTests
             var timer = (System.Windows.Forms.Timer)typeof(TerminationWidget).GetField("_timer", Hidden).GetValue(widget);
             timer.Stop();
             var status = (System.Windows.Controls.TextBlock)typeof(TerminationWidget).GetField("_status", Hidden).GetValue(widget);
-            foreach (string words in new[] { instruction, "Release both Shift keys to review.", "Checking support…", "Request pending",
-                "Observed · reboot required", "Supported · disarmed", "Unavailable · check support", "Not ready · NOMAD tries again",
+            foreach (string words in new[] { instruction, "Release both Shift keys to review.", "Checking support…", "Review open · heartbeat 100 s old",
+                "Request ended · read the result",
+                "Observed · reboot required", "Supported · only while armed", "Unavailable · check support", "Not ready · NOMAD tries again",
                 "AFS_RC_FAIL_TIME and 5 more not read · press/release both Shifts to review",
                 "Refused in vertical flight · Q_WP_SPD_DN is 1.5, below AFS_TERM_RATE 2.2. Both Shifts to review",
                 "Refused in vertical flight by Q_WP_SPD_DN · 6 not read. Both Shifts to review",
@@ -757,7 +889,8 @@ internal static partial class PluginUiTests
                 "Heartbeat 100 s old · Refused in vertical flight by Q_WP_SPD_DN · 6 not read. Both Shifts to review",
                 "TERMINATE sent (10 times), not confirmed. A command was refused. Heartbeat 10 s old, NOMAD waits.",
                 "TERMINATE sent (10 times), not confirmed. A command was refused. NOMAD reads the state again.",
-                "TERMINATE not sent yet. The link does not take data. Heartbeat 100 s old." })
+                "TERMINATE not sent yet. The link does not take data. Heartbeat 100 s old.",
+                "TERMINATE possibly sent, not confirmed. A command was refused. Heartbeat 10 s old. NOMAD tries again." })
             foreach (int scale in new[] { 100, 125, 150, 200 })
             {
                 host.ClientSize = new Size(900 * 100 / scale, 600 * 100 / scale);
@@ -770,6 +903,17 @@ internal static partial class PluginUiTests
                 Check(full.Height > 0 && full.Height - shown.Height < 1 && full.Width - shown.Width < 1,
                     $"The termination text '{words}' is cut at {scale} %: shows {shown.Width:0} x {shown.Height:0} of " +
                     $"{full.Width:0} x {full.Height:0}.");
+            }
+            // The button must not cover the title at any width: the card changes its place between two of them.
+            var title = Texts(widget).Single(block => block.Text == "Terminate");
+            for (int width = 400; width <= 1400; width += 20)
+            {
+                host.ClientSize = new Size(width, 600);
+                host.PerformLayout(); Application.DoEvents(); timer.Stop(); widget.UpdateLayout();
+                var root = (System.Windows.Media.Visual)System.Windows.PresentationSource.FromVisual(widget).RootVisual;
+                var shown = VisibleBounds(title, root);
+                Check(title.ActualWidth > 0 && title.ActualWidth - shown.Width < 1,
+                    $"The title of the termination card is cut in a window of {width}: shows {shown.Width:0} of {title.ActualWidth:0}.");
             }
             // A text change must not take the card away from the cursor: that cancels the gesture.
             host.ClientSize = new Size(900, 600);
@@ -784,8 +928,47 @@ internal static partial class PluginUiTests
             widget.SampleState(false, false, false, 50);
             Application.DoEvents(); widget.UpdateLayout();
             Check(widget.ActualHeight < hovered, "The card kept its height after the cursor left.");
+            DashboardCardsFit(host, view, widget);
         }
         finally { NOMADMainScreen.SetTerminationController(null); NotificationService.Shared = previous; }
+    }
+
+    // The cards that lose a line of text in a window of 1180 x 760. The page does not scroll, so the operator cannot see that line.
+    // The Dashboard has no space for the cards in "expected": a new layout must make these lists empty.
+    private static void DashboardCardsFit(Form host, object view, TerminationWidget widget)
+    {
+        const string expected = "short 100: none; short 125: none; " +
+            "short 150: none; short 200: video, notifications; " +
+            "long 100: none; long 125: none; " +
+            "long 150: video, notifications; long 200: links, video, notifications";
+        // The link texts of the render states "warning" and "long".
+        string Links(string end) => $"Active: lte | {Name("Telemetry radio", end)}: Poor | {Name("LTE modem", end)}: Fair | " +
+            $"{Name("Wi-Fi bridge", end)}: Disconnected";
+        string Name(string name, string end) => end == "" ? name : (name + ": " + end).Substring(0, 78);
+        object Part(string name) => typeof(NOMADDashboardView).GetField(name, Hidden).GetValue(view);
+        System.Windows.Controls.TextBlock Label(string name) => (System.Windows.Controls.TextBlock)Part(name);
+        var cards = new (string Name, System.Windows.FrameworkElement Part)[] { ("termination", widget),
+            ("flight mode", Label("_lblFlightMode")), ("GPS", Label("_lblGpsFix")), ("battery", Label("_lblBattery")),
+            ("links", Label("_lblLinks")), ("gimbal", Label("_lblGimbalCommand")),
+            ("video", (System.Windows.FrameworkElement)Part("_videoHost")),
+            ("notifications", (System.Windows.FrameworkElement)Part("_notificationPanel")) };
+        var results = new List<string>();
+        foreach (var (text, end) in new[] { ("short", ""), ("long", "Long-range survey quadplane with a dual stabilised payload bay, field kit B") })
+        foreach (int scale in new[] { 100, 125, 150, 200 })
+        {
+            host.ClientSize = new Size(1180 * 100 / scale, 760 * 100 / scale);
+            host.PerformLayout(); Application.DoEvents();
+            // The longest texts of the render states. The update of the page must not replace them before the check.
+            Label("_lblFlightMode").Text = "AVOID_ADSB · ARMED"; Label("_lblGpsFix").Text = "RTK Fixed (21 sats)";
+            Label("_lblBattery").Text = "24.4V · 12000 mAh"; Label("_lblLinks").Text = Links(end);
+            widget.UpdateLayout(); Label("_lblLinks").UpdateLayout();
+            var root = (System.Windows.Media.Visual)System.Windows.PresentationSource.FromVisual(widget).RootVisual;
+            var cut = cards.Where(card => Texts(card.Part).Any(line => line.ActualHeight - VisibleBounds(line, root).Height >= 1))
+                .Select(card => card.Name).ToList();
+            results.Add($"{text} {scale}: " + (cut.Count == 0 ? "none" : string.Join(", ", cut)));
+        }
+        string shown = string.Join("; ", results);
+        Check(shown == expected, "The cards that do not fit in the Dashboard changed: " + shown);
     }
 
     // The part of an element that the layout clips of its ancestors leave visible.
@@ -972,6 +1155,57 @@ internal static partial class PluginUiTests
         Capture(settings, directory, "camera-calibration-review-150.png", settings.Size);
     }
 
+    // The longest warning must be on the screen without a scroll, also in the smallest room: 1180 x 760 at 200 %.
+    private static void SettingsWarning(string directory)
+    {
+        string path = Path.Combine(directory, "settings-warning.json");
+        NOMADProfiles Window() => NOMADProfiles.LoadFromPaths(path, path + ".bak");
+        VideoInputProfile Camera(string name) => new VideoInputProfile { Name = name, Url = "rtsp://camera.invalid/live" };
+        var start = new NOMADProfiles(new NOMADConfig { AircraftName = "Example Copter", SelectedVideoInputName = "Front camera",
+            VideoInputs = new List<VideoInputProfile> { Camera("Front camera"), Camera("Rear camera") } });
+        string first = start.SelectedId;
+        start.Add(new NOMADConfig { AircraftName = "Example Plane" }); start.SelectedId = first;
+        typeof(NOMADProfiles).GetField("_path", Hidden).SetValue(start, path);
+        start.Save();
+        NOMADProfiles window = Window(), other = Window();
+        foreach (var aircraft in other.Aircraft)
+        {
+            aircraft.Config.GimbalMountMode = 3; aircraft.Config.RouterLocalPort = 14700; aircraft.Config.AudioAlerts = false;
+            aircraft.Config.VideoInputs.Clear(); aircraft.Config.SelectedVideoInputName = "";
+            aircraft.Config.ActuatorDefinitions = Newtonsoft.Json.Linq.JArray.Parse("[{\"id\":\"drop\",\"name\":\"Drop\"," +
+                "\"behavior\":\"RelayToggle\",\"channel\":0,\"safe_pwm\":1000}]");
+        }
+        other.Save();
+        var draft = window.Draft().Result;
+        draft.Notice = draft.Connected + draft.Notice; // As for a connected aircraft: the longest warning.
+        using (var settings = new NOMADSettingsForm(draft, window.Selected.Config))
+        {
+            Capture(settings, directory, "settings-warning.png", new Size(1180, 760));
+            settings.MinimumSize = Size.Empty;
+            Capture(settings, directory, "settings-warning-small.png", new Size(590, 380));
+            var root = (System.Windows.FrameworkElement)((System.Windows.Forms.Integration.ElementHost)settings.Controls[0]).Child;
+            var image = new System.Windows.Media.Imaging.RenderTargetBitmap(1180, 760, 192, 192, System.Windows.Media.PixelFormats.Pbgra32);
+            image.Render(root);
+            var png = new System.Windows.Media.Imaging.PngBitmapEncoder();
+            png.Frames.Add(System.Windows.Media.Imaging.BitmapFrame.Create(image));
+            using (var stream = File.Create(Path.Combine(directory, "settings-warning-200.png"))) { png.Save(stream); }
+            var text = ((System.Windows.Controls.Panel)root).Children.OfType<System.Windows.Controls.TextBlock>()
+                .Single(block => block.Text.StartsWith("WARNING: "));
+            var place = text.TransformToAncestor(root).TransformBounds(new System.Windows.Rect(text.RenderSize));
+            Check(text.Text == "WARNING: " + draft.Notice && text.Text.Contains("payloads") && text.Text.Contains("cameras") && text.ActualHeight > 0 && place.Top >= 0 && place.Left >= 0 &&
+                place.Bottom <= 380 && place.Right <= 590, "The warning is not on the screen: " + place + " " + text.Text);
+        }
+        // The file cannot be read: only an export is possible, also after a different selection.
+        File.WriteAllText(path, "{");
+        using (var settings = new NOMADSettingsForm(window.Draft().Result, window.Selected.Config))
+        {
+            object Part(string name) => typeof(NOMADSettingsForm).GetField(name, Hidden).GetValue(settings);
+            ((System.Windows.Controls.ComboBox)Part("_cmbAircraft")).SelectedIndex = 1;
+            Check(settings.Config.AircraftName == "Example Plane" && ((System.Windows.Controls.Button)Part("_actions")).IsEnabled &&
+                !((System.Windows.Controls.Button)Part("_save")).IsEnabled, "Settings can save over a file that it cannot read.");
+        }
+    }
+
     // The 3D map with the real scan path: a field of flat ground and two poles, flown north past them. Each frame
     // is the ground disparity the pose predicts, with the poles drawn in and the sky at a small, noisy disparity.
     // The map must hold the poles as confirmed columns, the ground flat, and no sky.
@@ -1026,21 +1260,90 @@ internal static partial class PluginUiTests
         ObstacleMemory.TryLocal(camera, out double east0, out double north0, out double up0);
         var pose = new MapPose(east0, north0, up0, 0, 0, camera.PitchDegrees, calibration.HorizontalFovDeg);
         var shown = pose;
-        var viewer = new MapViewer(map, ground, () => shown);
-        for (int step = 15; step >= 0; step -= 3)
+        using (var viewer = new MapViewer(map, ground, () => shown))
         {
-            shown = new MapPose(pose.East, pose.North - step, pose.Up, 0, 0, pose.CameraPitch, pose.HorizontalFov);
-            viewer.RefreshView();
+            for (int step = 15; step >= 0; step -= 3)
+            {
+                shown = new MapPose(pose.East, pose.North - step, pose.Up, 0, 0, pose.CameraPitch, pose.HorizontalFov);
+                viewer.RefreshView();
+            }
+            Pump(() => !viewer.IsBuilding, 5000);
+            Check(!viewer.IsBuilding, "The 3D map orbit build did not finish.");
+            var trailLayer = (System.Windows.Media.Media3D.ModelVisual3D)typeof(MapViewer).GetField("_trailLayer", Hidden)
+                .GetValue(viewer);
+            Check(trailLayer.Content is System.Windows.Media.Media3D.GeometryModel3D,
+                "The flight path must draw a trail line.");
+            Capture(viewer, directory, "map-orbit.png", new Size(1000, 700));
         }
-        var trailLayer = (System.Windows.Media.Media3D.ModelVisual3D)typeof(MapViewer).GetField("_trailLayer", Hidden)
-            .GetValue(viewer);
-        Check(trailLayer.Content is System.Windows.Media.Media3D.GeometryModel3D,
-            "The flight path must draw a trail line.");
-        Capture(viewer, directory, "map-orbit.png", new Size(1000, 700));
-        viewer = new MapViewer(map, ground, () => pose);
-        ((System.Windows.Controls.ComboBox)typeof(MapViewer).GetField("_mode", Hidden).GetValue(viewer)).SelectedIndex = 1;
+        using (var viewer = new MapViewer(map, ground, () => pose))
+        {
+            ((System.Windows.Controls.ComboBox)typeof(MapViewer).GetField("_mode", Hidden).GetValue(viewer)).SelectedIndex = 1;
+            viewer.RefreshView();
+            Pump(() => !viewer.IsBuilding, 5000);
+            Check(!viewer.IsBuilding, "The 3D map camera-view build did not finish.");
+            Capture(viewer, directory, "map-camera-view.png", new Size(1000, 700));
+        }
+    }
+
+    // A full 3D map (20,000 confirmed cells) must not hold the UI thread during refresh, and Clear during a build
+    // must leave an empty map and matching status after the stale build finishes.
+    private static void MapViewerAsyncRefresh()
+    {
+        var map = new ObstacleMemory();
+        var ground = new GroundGrid();
+        var epoch = new object();
+        int total = MapViewer.MaximumShownCells;
+        double[] north = new double[total], east = new double[total], down = new double[total];
+        bool[] hits = new bool[total];
+        for (int i = 0; i < total; i++)
+        { north[i] = 10.5 + i / 200; east[i] = -99.5 + i % 200; down[i] = 10 - i % 15; hits[i] = true; }
+        var scan = new DepthObstacleScan(new ushort[DepthObstacleScan.Sectors], double.PositiveInfinity, 0, 0,
+            north, east, down) { Hits = hits, Ground = hits };
+        var empty = new DepthObstacleScan(new ushort[DepthObstacleScan.Sectors], double.PositiveInfinity, 0, 0,
+            Array.Empty<double>(), Array.Empty<double>(), Array.Empty<double>()) { Hits = Array.Empty<bool>() };
+        GroundCameraEstimate Camera(double heading) =>
+            new GroundCameraEstimate(epoch, 45, 0, 110, 100, -10, 0, heading, 1, "test", 0, 45, 0);
+        // One empty scan establishes heading so the 3 full scans turn fast enough to skip ray clearing.
+        double now = System.Diagnostics.Stopwatch.GetTimestamp() / (double)System.Diagnostics.Stopwatch.Frequency;
+        map.Integrate(Camera(0), empty, now - .8);
+        for (int step = 0; step < ObstacleMemory.ConfirmScans; step++)
+        { Check(map.Integrate(Camera((step + 1) * 90), scan, now - .6 + step * .2), "Full map scan was refused."); }
+        ground.Integrate(Camera(0), scan);
+        double checkNow = System.Diagnostics.Stopwatch.GetTimestamp() / (double)System.Diagnostics.Stopwatch.Frequency;
+        Check(map.Obstacles(checkNow).Count == total, "Full map must hold " + total + " confirmed cells, had " +
+            map.Obstacles(checkNow).Count);
+
+        var pose = new MapPose(0, 0, 10, 0, 0, -10, 80);
+        using var viewer = new MapViewer(map, ground, () => pose);
+        var cellsLayer = (System.Windows.Media.Media3D.ModelVisual3D)HiddenField(viewer, "_cells");
+        var groundLayer = (System.Windows.Media.Media3D.ModelVisual3D)HiddenField(viewer, "_groundLayer");
+        var trailLayer = (System.Windows.Media.Media3D.ModelVisual3D)HiddenField(viewer, "_trailLayer");
+        var status = (System.Windows.Controls.TextBlock)HiddenField(viewer, "_status");
+
+        var clock = System.Diagnostics.Stopwatch.StartNew();
         viewer.RefreshView();
-        Capture(viewer, directory, "map-camera-view.png", new Size(1000, 700));
+        clock.Stop();
+        Check(clock.ElapsedMilliseconds <= 100,
+            "Refreshing a 20,000-cell 3D map held the UI thread for " + clock.ElapsedMilliseconds + " ms.");
+        Pump(() => !viewer.IsBuilding, 10000);
+        var builtCells = cellsLayer.Content as System.Windows.Media.Media3D.Model3DGroup;
+        Check(!viewer.IsBuilding && builtCells != null && builtCells.Children.Count > 0 && groundLayer.Content != null,
+            "The 20,000-cell 3D map build did not populate its layers.");
+        Check(status.Text.StartsWith(total + " confirmed cells"),
+            "The 3D map status did not match the built cells: " + status.Text);
+
+        // Click Clear before pumping the UI loop so Clear always runs while the build is in flight.
+        viewer.RefreshView();
+        Check(viewer.IsBuilding, "RefreshView did not start an asynchronous 3D map build.");
+        WpfTree(viewer.Controls.OfType<System.Windows.Forms.Integration.ElementHost>().Single().Child)
+            .OfType<System.Windows.Controls.Button>().Single(button => Equals(button.Content, "Clear"))
+            .RaiseEvent(new System.Windows.RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+        Pump(() => !viewer.IsBuilding, 10000);
+        Check(!viewer.IsBuilding && cellsLayer.Content == null && groundLayer.Content == null &&
+            trailLayer.Content == null, "Clear during a build left content on the 3D map.");
+        Check(status.Text.StartsWith("0 confirmed cells (last " + ObstacleMemory.MemorySeconds +
+            " s), 0 older (grey), 0 ground tiles, 0 scans."),
+            "The status after Clear did not match the empty 3D map: " + status.Text);
     }
 
     private static void ModelCatalogNavigation(string directory)
@@ -1196,7 +1499,8 @@ internal static partial class PluginUiTests
         var all = new[] { NOMADTheme.SIDEBAR_BG, NOMADTheme.BG_DARK, NOMADTheme.CARD_BG, NOMADTheme.INPUT_BG, NOMADTheme.HOVER_BG };
         var fixedSurfaces = all.Take(4).ToArray();
         Needs(4.5, "Text", NOMADTheme.TEXT_PRIMARY, all);
-        Needs(4.5, "Secondary text", NOMADTheme.TEXT_SECONDARY, all);
+        // The operator reads this text outdoors.
+        Needs(7, "Secondary text", NOMADTheme.TEXT_SECONDARY, all);
         Needs(4.5, "Critical", NOMADTheme.ERROR, all);
         Needs(4.5, "Warning", NOMADTheme.WARNING, all);
         Needs(4.5, "Confirmed", NOMADTheme.SUCCESS, all);
@@ -1253,16 +1557,18 @@ internal static partial class PluginUiTests
         }
     }
 
-    // An open connection. Nothing reads or writes its stream.
+    // An open connection with synthetic heartbeats. Nothing reads or writes its stream.
     private sealed class SyntheticLink : IDisposable
     {
         private readonly Func<MAVLinkInterface> _current = OutputController.CurrentConnection;
         private readonly System.Net.Sockets.TcpListener _stream = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
         private readonly System.Net.Sockets.TcpClient _client;
+        private readonly MAVLink.MavlinkParse _encoder = new MAVLink.MavlinkParse();
         internal readonly MAVLinkInterface Port;
 
         internal SyntheticLink(byte selected)
         {
+            ArmReader.Memory.Clear();
             _stream.Start();
             _client = new System.Net.Sockets.TcpClient("127.0.0.1", ((System.Net.IPEndPoint)_stream.LocalEndpoint).Port);
             Port = new MAVLinkInterface { BaseStream = new global::MissionPlanner.Comms.TcpSerial { autoReconnect = false, client = _client } };
@@ -1270,12 +1576,472 @@ internal static partial class PluginUiTests
             OutputController.CurrentConnection = () => Port;
         }
 
+        // As the reader of Mission Planner: first its list, then NOMAD.
+        internal void Heartbeat(byte system, bool armed, MAVLink.MAV_AUTOPILOT autopilot = MAVLink.MAV_AUTOPILOT.ARDUPILOTMEGA)
+        {
+            var packet = _encoder.GenerateMAVLinkPacket20(MAVLink.MAVLINK_MSG_ID.HEARTBEAT, new MAVLink.mavlink_heartbeat_t
+                { autopilot = (byte)autopilot, base_mode = (byte)(armed ? MAVLink.MAV_MODE_FLAG.SAFETY_ARMED : 0) }, false, system, 1);
+            var mav = Port.MAVlist[system, 1];
+            // Mission Planner lists an aircraft after its first heartbeat.
+            if (!Port.MAVlist.Contains(system, 1, false)) { Port.MAVlist[system, 1] = mav; }
+            var message = new MAVLink.MAVLinkMessage(packet, DateTime.UtcNow);
+            mav.addPacket(message);
+            ArmReader.Receive(Port, message);
+        }
+
+        // A packet through the event of Mission Planner, as on a real link.
+        internal void Raise(byte system, bool armed)
+        {
+            var packet = _encoder.GenerateMAVLinkPacket20(MAVLink.MAVLINK_MSG_ID.HEARTBEAT, new MAVLink.mavlink_heartbeat_t
+                { autopilot = (byte)MAVLink.MAV_AUTOPILOT.ARDUPILOTMEGA,
+                    base_mode = (byte)(armed ? MAVLink.MAV_MODE_FLAG.SAFETY_ARMED : 0) }, false, system, 1);
+            ((EventHandler<MAVLink.MAVLinkMessage>)HiddenField(Port, "_OnPacketReceived"))?.Invoke(Port,
+                new MAVLink.MAVLinkMessage(packet, DateTime.UtcNow));
+        }
+
+        // The answer to the question for the number of the autopilot board.
+        internal void Version(byte system, byte uid)
+        {
+            var packet = _encoder.GenerateMAVLinkPacket20(MAVLink.MAVLINK_MSG_ID.AUTOPILOT_VERSION, new MAVLink.mavlink_autopilot_version_t
+                { flight_custom_version = new byte[8], middleware_custom_version = new byte[8], os_custom_version = new byte[8],
+                    uid2 = Enumerable.Repeat(uid, 18).ToArray() }, false, system, 1);
+            Port.MAVlist[system, 1].addPacket(new MAVLink.MAVLinkMessage(packet, DateTime.UtcNow));
+        }
+
         internal void Close() => Port.BaseStream.Close();
 
         public void Dispose() { OutputController.CurrentConnection = _current; _client.Dispose(); _stream.Stop(); }
     }
 
-    // The header on the real screen: which aircraft it names, and how fast it follows the selection.
+    // The table of all states. Each character is one heartbeat each second: A is armed, D is disarmed, "." is silence. The second
+    // line of heartbeats comes 0.4 s after the first one. The result is the header 0.9 s after the last character.
+    // "End" is "no signal" or "disconnected". "Idle" is no state: "Unknown" on an open link, else "None".
+    private static void ArmTable()
+    {
+        const string on = "Armed", off = "Disarmed", two = "Two aircraft use id 1. Give each aircraft its own id.";
+        const string lost = "its signal was lost";
+        var table = new (string First, string Second, string Kind, string Own)[]
+        {
+            // One aircraft on one stream.
+            ("", "", "", "Idle"),
+            ("AA", "", "", on),
+            ("DD", "", "", off),
+            ("DD....", "", "", "Idle"),
+            ("AA....", "", "", "System 1 was armed 4 s ago, End"),
+            // It disarms. ARMED can stay for some seconds, because that is the safe direction.
+            ("AAD", "", "", on),
+            ("AADDDD", "", "", off),
+            // Some heartbeats are lost, and then more.
+            ("AA..DDDDD", "", "", off),
+            ("AA....AADDDD", "", "", off),
+            // It lands and disarms without a link, or it is a different aircraft. A later flight does not end this.
+            ("AA....DDDD", "", "", "Disarmed + System 1 was armed 8 s ago, " + lost),
+            ("AA....DDAADDDDD", "", "", "Disarmed + System 1 was armed 13 s ago, " + lost),
+            // Motor tests with 1 s and 2 s between the motors, and a pilot who arms again at once.
+            ("DDAADAAD", "", "", on),
+            ("DDAADAADAADDDDD", "", "", off),
+            ("DDAADDAADDAADDDDD", "", "", off),
+            ("DADADDDDD", "", "", off),
+
+            // Two aircraft with one id on two streams, or one aircraft on two links.
+            ("AAAA", "DDDD", "other stream", on + " + " + two),
+            ("A.....", "DDDDDD", "other stream", "Disarmed + System 1 was armed 5 s ago, " + lost),
+            ("AADDDDDD", "AADDDDDD", "other stream", off),
+            // The second link is late. This is the picture of two aircraft only if it occurs two times. The number proves one aircraft.
+            ("DDAAA", "DDDAA", "other stream", on),
+            ("DADADAA", "DDADADA", "other stream", on + " + " + two),
+            ("DADADAA", "DDADADA", "same uid", on),
+            // The selected link is silent, and a different link has a disarmed aircraft with the same id.
+            ("DD....", "DDDDDD", "other stream, first selected", "Idle"),
+            ("AA....", "DDDDDD", "other stream, first selected", "System 1 was armed 4 s ago, End"),
+            ("DD....", "DDDDDD", "same uid, first selected", off),
+            ("AAA......", "AAAADDDDD", "other stream", "Disarmed + System 1 was armed 6 s ago, " + lost),
+            ("AAA......", "AAAADDDDD", "same uid", off),
+            ("AA....", "......DDDD", "other stream", "Disarmed + System 1 was armed 8 s ago, " + lost),
+            ("AA....", "......DDDD", "same uid", off),
+
+            // A router gives two aircraft with one id on one stream. One heartbeat after the other is not a disarm.
+            ("AAAAAA", "DDDDDD", "one stream", on + " + " + two),
+            ("AAAA.....", "DDDDDDDDD", "one stream", on + " + " + two),
+            ("AAAA............", "DDDDDDDDDDDDDDDD", "one stream", "Disarmed + System 1 was armed 12 s ago, " + lost),
+            // The second one flies on alone, and it disarms much later. The other one can still be armed.
+            ("AAAAAAAAAAAAAAAAAAAADDDDDDD", "DDD", "one stream", "Disarmed + System 1 was armed 7 s ago, " + lost),
+
+            // A companion computer has the id of its aircraft, but it does not know more about it.
+            ("AAAA", "DDDD", "companion", on),
+            ("DDDD", "AAAA", "companion", on),
+            ("", "DDDD", "companion", "Idle"),
+            ("", "AAAA", "companion", on),
+            ("DDDDDD", "DD....", "companion", off),
+            ("DD....", "DDDDDD", "companion", "Idle"),
+            ("AA....", "DDDDDD", "companion", "System 1 was armed 4 s ago, End"),
+            ("DDDDDD", "AA....", "companion", "Disarmed + System 1 was armed 4 s ago, " + lost),
+
+            // A simulated aircraft says nothing about a real one.
+            ("DDDD", "AAAA", "simulation", off),
+            ("AA....", "DDDDDD", "simulation", "System 1 was armed 4 s ago, End"),
+        };
+        object a = new object(), b = new object();
+        var none = new object[0]; var one = new[] { a }; var both = new[] { a, b };
+        TimeSpan At(double second) => TimeSpan.FromHours(1) + TimeSpan.FromSeconds(second);
+        object stream = a;
+        void View(ArmMemory memory, int selected, object[] open, double at, string words, string reason)
+        {
+            // Without a connection, nothing shows that the aircraft is disarmed now.
+            if (open.Length == 0 && selected == 1 && words.StartsWith(off))
+            { words = words == off ? "None" : words.Substring(words.IndexOf(" + ") + 3).Replace(lost, "End"); }
+            var view = memory.View(selected, open.Length > 0 ? stream : null, open, At(at));
+            string shown = (view.Words ?? view.State.ToString()) + (view.OtherWords == "" ? "" : " + " + view.OtherWords);
+            words = words.Replace("End", open.Length > 0 ? "no signal" : "disconnected").Replace("Idle", open.Length > 0 ? "Unknown" : "None");
+            Check(shown == words, $"{reason}, selected={selected}, open={open.Length}: '{shown}' in place of '{words}'");
+        }
+        foreach (var row in table)
+        {
+            var memory = new ArmMemory();
+            stream = row.Kind == "other stream" || row.Kind == "same uid" ? b : a;
+            int length = Math.Max(row.First.Length, row.Second.Length);
+            for (int second = 0; second < length; second++)
+            {
+                char Beat(string line) => second < line.Length ? line[second] : '.';
+                string uid = row.Kind.StartsWith("same uid") ? "0123AB" : "";
+                if (Beat(row.First) != '.') { memory.Hear(a, 1, 1, Beat(row.First) == 'A', false, uid, At(second)); }
+                if (Beat(row.Second) != '.')
+                {
+                    memory.Hear(row.Kind == "one stream" || row.Kind == "companion" ? a : b, 1, row.Kind == "companion" ? 2 : 1,
+                        Beat(row.Second) == 'A', row.Kind == "simulation", uid, At(second + .4));
+                }
+            }
+            // The same facts when a different system is selected: only a warning, or that system 1 is armed.
+            string extra = row.Own.Contains(" + ") ? row.Own.Substring(row.Own.IndexOf(" + ") + 3) : "";
+            string other = row.Own.StartsWith(on) ? (extra == "" ? "" : extra + " · ") + "ARMED: system 1" :
+                row.Own.StartsWith("System") ? row.Own : extra;
+            // For a system that is not selected, a disarmed one on each stream counts.
+            if (row.Kind == "other stream, first selected") { other = other.Replace("End", lost); }
+            foreach (var open in new[] { both, none })
+            {
+                View(memory, 1, open, length - .1, row.Own, $"'{row.First}' and '{row.Second}' {row.Kind}");
+                View(memory, 2, open, length - .1, "Idle" + (other == "" ? "" : " + " + other), $"'{row.First}' and '{row.Second}' {row.Kind}");
+            }
+        }
+
+        stream = a;
+        var life = new ArmMemory(); life.Hear(a, 1, 1, true, false, "", At(0));
+        View(life, 1, none, 125, "System 1 was armed 2 min ago, disconnected", "two minutes after the link closed");
+        View(life, 1, none, 30 * 60 - 1, "System 1 was armed 29 min ago, disconnected", "just before the limit");
+        View(life, 1, none, 30 * 60 + 1, "None", "after the limit");
+        // Two aircraft on one stream have one uid there, so it proves nothing.
+        life = new ArmMemory();
+        for (int second = 0; second < 4; second++)
+        { life.Hear(a, 1, 1, true, false, "0123AB", At(second)); life.Hear(a, 1, 1, false, false, "0123AB", At(second + .5)); }
+        for (int second = 4; second < 20; second++) { life.Hear(b, 1, 1, false, false, "0123AB", At(second)); }
+        stream = b;
+        View(life, 1, both, 20, "Disarmed + System 1 was armed 17 s ago, its signal was lost", "the uid of one of two aircraft");
+        // Armed Y shows only one time between the heartbeats of X on stream a. The disarmed X on stream b does not prove that Y is.
+        life = new ArmMemory(); stream = b;
+        foreach (var (second, armed) in new[] { (0.0, true), (.4, false), (1.0, true), (1.4, false) })
+        { life.Hear(a, 1, 1, armed, false, "0123AB", At(second)); }
+        for (int second = 0; second < 12; second++) { life.Hear(b, 1, 1, false, false, "0123AB", At(second + .6)); }
+        View(life, 1, both, 12, "Disarmed + System 1 was armed 11 s ago, its signal was lost", "one return of an armed aircraft");
+        // Y is armed on stream a and goes. X comes there, and X is also on stream b.
+        life = new ArmMemory(); object numberY = new object(), numberX = new object();
+        for (int second = 0; second < 3; second++) { life.Hear(a, 1, 1, true, false, "0456CD", At(second), numberY); }
+        for (int second = 10; second < 20; second++)
+        { life.Hear(a, 1, 1, false, false, "0123AB", At(second), numberX); life.Hear(b, 1, 1, false, false, "0123AB", At(second + .4)); }
+        View(life, 1, both, 20, "Disarmed + System 1 was armed 18 s ago, its signal was lost", "the number of the aircraft that came later");
+        // The proof stays after a silence of stream b, which forgets its number.
+        life = new ArmMemory(); life.Hear(a, 1, 1, true, false, "0123AB", At(0));
+        foreach (int second in new[] { 60, 61, 62, 70, 71 })
+        { life.Hear(b, 1, 1, false, false, second == 60 ? "" : "0123AB", At(second), second == 60 ? null : numberX); }
+        View(life, 1, both, 71, "Disarmed", "a proof before a silence");
+        // Y goes, and the operator connects to X. Mission Planner still has the number of Y for the first heartbeats.
+        life = new ArmMemory();
+        for (int second = 0; second < 3; second++) { life.Hear(a, 1, 1, true, false, "0456CD", At(second), numberY); }
+        for (int second = 10; second < 20; second++)
+        { life.Hear(b, 1, 1, false, false, second < 15 ? "0456CD" : "0123AB", At(second), second < 15 ? numberY : numberX); }
+        View(life, 1, new[] { b }, 20, "Disarmed + System 1 was armed 18 s ago, its signal was lost", "the number of the connection before");
+        // Aircraft X is on both streams. It arms and is silent, and then a different aircraft comes on stream a. Mission Planner still
+        // has the uid of X there, until a new answer comes.
+        foreach (bool answered in new[] { false, true })
+        {
+            object first = new object(), next = answered ? new object() : first; stream = a;
+            life = new ArmMemory();
+            for (int second = 0; second < 3; second++)
+            { life.Hear(a, 1, 1, false, false, second == 0 ? "" : "0123AB", At(second), second == 0 ? null : first); life.Hear(b, 1, 1, false, false, "0123AB", At(second)); }
+            for (int second = 3; second < 9; second++) { life.Hear(b, 1, 1, true, false, "0123AB", At(second)); }
+            for (int second = 20; second < 25; second++)
+            { life.Hear(a, 1, 1, false, false, "0123AB", At(second), second < 22 ? first : next); }
+            View(life, 1, both, 24.5, answered ? "Disarmed" : "Disarmed + System 1 was armed 16 s ago, its signal was lost",
+                "a stream after a silence, with a new answer = " + answered);
+        }
+        // The same, and X arms on stream a and goes too. X can prove only its own disarm.
+        life = new ArmMemory(); stream = b;
+        for (int second = 0; second < 3; second++) { life.Hear(a, 1, 1, true, false, "0456CD", At(second), numberY); }
+        for (int second = 10; second < 14; second++)
+        { life.Hear(a, 1, 1, second > 11, false, second == 10 ? "0456CD" : "0123AB", At(second), second == 10 ? numberY : numberX); }
+        for (int second = 20; second < 28; second++)
+        { life.Hear(a, 1, 1, false, false, "0123AB", At(second), numberX); life.Hear(b, 1, 1, false, false, "0123AB", At(second + .4)); }
+        View(life, 1, both, 28, "Disarmed + System 1 was armed 15 s ago, its signal was lost", "two lost aircraft on one stream");
+        // X is on both streams with one number. Armed Y takes stream a before it is silent, and Mission Planner keeps the number.
+        life = new ArmMemory();
+        for (int second = 0; second < 9; second++)
+        { life.Hear(a, 1, 1, second > 1, false, "0123AB", At(second), numberX); life.Hear(b, 1, 1, false, false, "0123AB", At(second + .4), numberY); }
+        View(life, 1, both, 8.5, on + " + " + two, "one number, but armed and disarmed for 4 s");
+        // X arms and disarms on stream b. This is still not the disarm of Y.
+        for (int second = 9; second < 40; second++) { life.Hear(b, 1, 1, second == 12, false, "0123AB", At(second + .4), numberY); }
+        View(life, 1, both, 40, "Disarmed + System 1 was armed 32 s ago, its signal was lost", "a stream that was disarmed before");
+        // The same, and stream b gets the number of X only after Y is gone.
+        life = new ArmMemory();
+        for (int second = 0; second < 17; second++)
+        {
+            if (second < 5) { life.Hear(a, 1, 1, second > 0, false, "0123AB", At(second), numberX); }
+            life.Hear(b, 1, 1, second == 6, false, second < 5 ? "" : "0123AB", At(second + .4), second < 5 ? null : numberY);
+        }
+        View(life, 1, both, 16.5, "Disarmed + System 1 was armed 12 s ago, its signal was lost", "a number that came later");
+        // The same, and one heartbeat of X comes on stream a while Y is there.
+        life = new ArmMemory();
+        foreach (var (second, armed) in new[] { (0.0, false), (1.0, true), (2.0, true), (3.0, true), (3.8, false), (4.8, true), (5.8, true), (6.8, true) })
+        {
+            life.Hear(a, 1, 1, armed, false, "0123AB", At(second), numberX);
+            life.Hear(b, 1, 1, false, false, "0123AB", At(second + .1), numberY);
+        }
+        for (int second = 8; second < 21; second++) { life.Hear(b, 1, 1, second == 8, false, "0123AB", At(second), numberY); }
+        View(life, 1, both, 20.5, "Disarmed + System 1 was armed 13 s ago, its signal was lost", "one heartbeat of the other aircraft");
+        // The same, and the disarm of X on stream b comes in a gap of 3.2 s of Y.
+        void HearBoth(params (double Second, char Stream, bool Armed)[] beats)
+        {
+            life = new ArmMemory();
+            foreach (var (second, on1, armed) in beats)
+            { life.Hear(on1 == 'a' ? a : b, 1, 1, armed, false, "0123AB", At(second), on1 == 'a' ? numberX : numberY); }
+        }
+        HearBoth((2, 'a', false), (2, 'b', false), (4, 'a', true), (4, 'b', true), (6, 'b', true), (7, 'a', true), (8, 'b', false),
+            (10.1, 'b', false), (10.2, 'a', true), (11.2, 'a', true), (11.3, 'b', false), (12, 'b', true), (13, 'b', false),
+            (14, 'b', false), (15, 'b', false), (16, 'b', false), (17, 'b', false), (18, 'b', false));
+        View(life, 1, both, 18, "Disarmed + System 1 was armed 6 s ago, its signal was lost", "a disarm in a gap of the other aircraft");
+        // One aircraft on two links that are up to 2.5 s late: it disarms for 4 s between two flights.
+        HearBoth((1, 'a', true), (1, 'b', true), (4, 'a', true), (4, 'b', true), (5, 'b', true), (6, 'b', false), (7.5, 'a', true),
+            (7.6, 'a', false), (8, 'b', false), (9, 'a', false), (9.5, 'a', false), (10, 'a', true), (10.5, 'b', false),
+            (11, 'a', true), (11.5, 'b', true), (12, 'a', true), (12.5, 'b', true), (13, 'a', true), (13.5, 'b', true),
+            (14, 'a', true), (14.5, 'b', true), (15, 'a', false), (15.5, 'b', true), (16, 'a', false), (16.5, 'b', true),
+            (17, 'a', false), (17.5, 'b', false), (18, 'a', false), (18.5, 'b', false), (19, 'a', false), (19.5, 'b', false),
+            (20, 'a', false), (20.5, 'b', false), (21, 'a', false), (21.5, 'b', false));
+        stream = a; View(life, 1, both, 22, "Disarmed", "two flights on two late links"); stream = b;
+        // Two simulated aircraft with one number say nothing about the real one.
+        life = new ArmMemory(); object simulator = new object(); life.Simulation(simulator);
+        for (int beat = 0; beat < 5; beat++) { life.Hear(simulator, 1, 1, beat % 2 == 0, true, "", At(beat * .2)); }
+        life.Hear(a, 1, 1, true, false, "0123AB", At(20), numberX);
+        for (int second = 24; second < 31; second++) { life.Hear(b, 1, 1, false, false, "0123AB", At(second), numberY); }
+        View(life, 1, both, 30, "Disarmed", "two simulated aircraft before");
+        // Y is armed on stream b and goes. The link that had Y long before connects to X, and it still has the number of Y.
+        life = new ArmMemory(); object again = new object();
+        life.Hear(a, 1, 1, false, false, "0456CD", At(0), numberY); life.Hear(b, 1, 1, true, false, "0456CD", At(1810), numberX);
+        View(life, 1, new[] { b }, 1810.5, "Armed", "a link that closed 30 minutes ago");
+        for (int second = 1820; second < 1825; second++) { life.Hear(again, 1, 1, false, false, "0456CD", At(second), numberY); }
+        stream = again;
+        View(life, 1, new[] { again, b }, 1824.5, "Disarmed + System 1 was armed 14 s ago, its signal was lost", "an old number after 30 minutes");
+        stream = b;
+        // One aircraft: the number of the second link was there before NOMAD heard it. An earlier motor test does not change the proof.
+        life = new ArmMemory();
+        foreach (var (second, armed) in new[] { (0.0, true), (.4, false), (1.4, true), (2.4, false), (3.4, false), (4.4, false), (5.4, false) })
+        { life.Hear(a, 1, 1, armed, false, "0123AB", At(second), numberX); }
+        for (int second = 6; second < 9; second++) { life.Hear(a, 1, 1, true, false, "0123AB", At(second), numberX); }
+        for (int second = 12; second < 15; second++) { life.Hear(b, 1, 1, false, false, "0123AB", At(second), numberY); }
+        View(life, 1, both, 15, "Disarmed + System 1 was armed 13 s ago, its signal was lost", "the lost aircraft of the motor test");
+        life = new ArmMemory();
+        foreach (var (second, armed) in new[] { (0.0, true), (.4, false), (1.4, true), (2.4, true), (3.4, true), (4.4, true), (5.4, false),
+            (6.4, false), (7.4, false), (8.4, false), (9.4, true), (10.4, true) })
+        { life.Hear(a, 1, 1, armed, false, "0123AB", At(second), numberX); }
+        for (int second = 14; second < 17; second++) { life.Hear(b, 1, 1, false, false, "0123AB", At(second), numberY); }
+        View(life, 1, both, 17, "Disarmed", "a proof after a motor test");
+        // The link delivers a heartbeat from before the arming last, and then it is silent.
+        life = new ArmMemory(); life.Hear(a, 1, 1, true, false, "", At(1)); life.Hear(a, 1, 1, false, false, "", At(3.9));
+        stream = a; View(life, 1, one, 6, "Armed", "a late heartbeat is not a disarm"); stream = b;
+        for (int second = 8; second < 12; second++) { life.Hear(b, 1, 1, false, false, "", At(second)); }
+        View(life, 1, both, 12, "Disarmed + System 1 was armed 11 s ago, its signal was lost", "heartbeats in the wrong order");
+        stream = a;
+        // The slow link delivers a heartbeat from before the arming.
+        life = new ArmMemory(); life.Hear(b, 1, 1, false, false, "0123AB", At(0)); life.Hear(a, 1, 1, true, false, "0123AB", At(1));
+        life.Hear(b, 1, 1, false, false, "0123AB", At(2));
+        View(life, 1, both, 10, "System 1 was armed 9 s ago, no signal", "a late heartbeat of the slow link");
+        // A link delivers the late heartbeats of one aircraft together: this is not two aircraft.
+        life = new ArmMemory(); int late = 0;
+        foreach (bool armed in new[] { true, false, true, true, false, false }) { life.Hear(a, 1, 1, armed, false, "", At(late++ * .01)); }
+        View(life, 1, both, 1, "Armed", "late heartbeats together");
+        life = new ArmMemory(); life.Hear(b, 2, 1, true, false, "", At(0)); life.Hear(a, 1, 1, false, false, "", At(10));
+        life.Hear(b, 3, 1, true, false, "", At(10));
+        View(life, 1, both, 10, "Disarmed + ARMED: system 3 · System 2 was armed 10 s ago, no signal", "one other is armed and one is silent");
+        life.Hear(b, 2, 1, true, false, "", At(11)); View(life, 1, both, 11, "Disarmed + ARMED: systems 2, 3", "the silent one came back");
+        // A simulation shows its state when there is nothing to say about a real aircraft, and it ends with its connection.
+        life = new ArmMemory(); life.Simulation(b); life.Hear(a, 1, 1, false, false, "", At(0)); life.Hear(b, 1, 1, true, false, "", At(8));
+        View(life, 1, both, 8, "Armed", "only the simulation has a signal");
+        View(life, 1, both, 20, "System 1 was armed 12 s ago, no signal", "the simulation is silent on an open link");
+        View(life, 1, one, 20, "Unknown", "the simulation ended");
+    }
+
+    // A slow computer can add seconds to a time. ArmTable checks the exact times.
+    private static string WithoutSeconds(string text) => System.Text.RegularExpressions.Regex.Replace(text, @"\d+ s ago", "N s ago");
+
+    // The same through the packets and links of Mission Planner, and the header.
+    private static void ArmAcrossLinks()
+    {
+        var comports = global::MissionPlanner.MainV2.Comports;
+        var header = new PageHeader();
+        string Header() { header.Show("Dashboard"); return WithoutSeconds(string.Join(" | ", new[] { header.Arm, header.Others }
+            .Where(badge => badge.Visibility == System.Windows.Visibility.Visible).Select(badge => badge.Words.Text))); }
+        // An aircraft that was armed some seconds before.
+        void WasArmed(SyntheticLink link, bool simulated = false) => ArmReader.Memory.Hear(link.Port.BaseStream, 1, 1, true, simulated, "",
+            ArmReader.Time - TimeSpan.FromSeconds(10));
+        using (var link = new SyntheticLink(1))
+        {
+            var live = OutputController.CurrentConnection;
+            OutputController.CurrentConnection = () => null;
+            Check(Header() == "No aircraft", "There is no connection, and the header says: " + Header());
+            OutputController.CurrentConnection = live;
+            // Mission Planner has "disarmed" here before the aircraft says anything.
+            Check(Header() == "Arm state not known", "No heartbeat arrived, and the header says: " + Header());
+            link.Heartbeat(1, true, MAVLink.MAV_AUTOPILOT.INVALID);
+            Check(Header() == "Arm state not known", "A ground station looks like an aircraft: " + Header());
+            link.Heartbeat(1, false); Check(Header() == "DISARMED", "A new heartbeat is disarmed, and the header says: " + Header());
+            Check(header.Arm.Background == System.Windows.Media.Brushes.Transparent, "DISARMED is a filled badge.");
+            link.Heartbeat(1, true); Check(Header() == "ARMED", "A new heartbeat is armed, and the header says: " + Header());
+            Check(header.Arm.Background == WpfTheme.Text, "ARMED is not a filled badge.");
+            // Mission Planner keeps only the last heartbeat of the two.
+            // They must come in 1.5 s, so a slow computer needs more than one try.
+            for (int index = 0; index < 20 && !Header().Contains("Two aircraft"); index++)
+            { link.Heartbeat(1, false); link.Heartbeat(1, true); link.Heartbeat(1, false); }
+            Check(Header() == "ARMED | Two aircraft use id 1. Give each aircraft its own id.", "Two aircraft are on one link: " + Header());
+            Check((string)header.Others.ToolTip == "Two aircraft use id 1. Give each aircraft its own id.", "The tooltip does not have all words.");
+            ArmReader.Memory.Clear(); WasArmed(link); link.Close();
+            Check(Header() == "System 1 was armed N s ago, disconnected", "The link of an armed aircraft closed: " + Header());
+            Check(header.Arm.Background == System.Windows.Media.Brushes.Transparent, "An old ARMED is still a filled badge.");
+        }
+        using (var second = new SyntheticLink(1))
+        using (var first = new SyntheticLink(1))
+        {
+            comports.Add(second.Port);
+            try
+            {
+                // The operator connected to a different aircraft. Mission Planner uses its link object again, with a new stream.
+                // The number of the autopilot proves that it is the same aircraft. A number of only zeros is no number.
+                foreach (var (old, present, expected) in new[] { ((byte)0, (byte)0, true), ((byte)5, (byte)6, true), ((byte)5, (byte)5, false) })
+                {
+                    using var link = new SyntheticLink(1); using var next = new SyntheticLink(1);
+                    OutputController.CurrentConnection = () => link.Port;
+                    link.Heartbeat(1, false); link.Version(1, old); link.Heartbeat(1, false); WasArmed(link);
+                    link.Close(); link.Port.MAVlist.Clear(); link.Port.BaseStream = next.Port.BaseStream;
+                    link.Heartbeat(1, false); link.Version(1, present); link.Heartbeat(1, false); string words = Header();
+                    Check(words == "DISARMED" + (expected ? " | System 1 was armed N s ago, its signal was lost" : ""),
+                        "After a new connection, with the numbers " + old + " and " + present + ", the header says: " + words);
+                }
+                // Mission Planner forgets a second link that closes.
+                ArmReader.Memory.Clear(); second.Heartbeat(7, true); first.Heartbeat(1, false); comports.Remove(second.Port);
+                Check(Header() == "DISARMED | ARMED: system 7", "An armed aircraft on a link that is gone: " + Header());
+            }
+            finally { comports.Remove(second.Port); }
+        }
+        // The parameters tell a simulation from a real aircraft. Without them, it counts as real.
+        foreach (bool parameters in new[] { true, false })
+        {
+            using var link = new SyntheticLink(1);
+            link.Heartbeat(1, false);
+            if (parameters) { link.Port.MAVlist[1, 1].param.Add(new MAVLink.MAVLinkParam("SIM_SPEEDUP", 1, MAVLink.MAV_PARAM_TYPE.REAL32)); }
+            link.Heartbeat(1, true); link.Close();
+            string expected = parameters ? "No aircraft" : "ARMED";
+            Check(Header() == expected, "With the parameters of a simulation = " + parameters + ", the header says: " + Header());
+        }
+        // A log playback is not an aircraft. A loaded log on an open link is not a playback.
+        using (var link = new SyntheticLink(1))
+        {
+            link.Port.logreadmode = true; link.Heartbeat(1, true);
+            Check(Header() == "No aircraft", "A log playback looks like an aircraft: " + Header());
+            link.Port.logreadmode = false; link.Port.logplaybackfile = new BinaryReader(new MemoryStream()); link.Heartbeat(1, true);
+            Check(Header() == "ARMED", "A loaded log hides an armed aircraft: " + Header());
+        }
+        // The state from before must not stay when the read fails.
+        using (var link = new SyntheticLink(1))
+        {
+            link.Heartbeat(1, true); Header(); bool thrown = false;
+            OutputController.CurrentConnection = () => throw new InvalidOperationException("example");
+            try { header.Show("Dashboard"); } catch (InvalidOperationException) { thrown = true; }
+            Check(thrown && header.Arm.Words.Text == "Arm state not known", "After a failed read, the header says: " + header.Arm.Words.Text);
+        }
+    }
+
+    // The simulator that NOMAD starts. Its link has no parameters, so NOMAD must know before the first heartbeat that its aircraft
+    // is a simulation. Then nothing stays when the connection closes, also when Mission Planner closes it.
+    private static void OwnSimulation(string directory)
+    {
+        var listener = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0); listener.Start();
+        var before = OutputController.CurrentConnection;
+        var current = new MAVLinkInterface { BaseStream = new global::MissionPlanner.Comms.TcpSerial { autoReconnect = false } };
+        var links = new List<MAVLinkInterface> { current };
+        var owner = new NativeSimulationConnection(() => current, () => links, value => current = value,
+            action => { action(); return System.Threading.Tasks.Task.CompletedTask; });
+        ArmReader.Memory.Clear(); OutputController.CurrentConnection = () => null;
+        try
+        {
+            // The peer never answers, so the connection stays at its start.
+            var connect = owner.ConnectAsync(new SimulationEndpoint { Host = System.Net.IPAddress.Loopback, SystemId = 1,
+                MavlinkPort = ((System.Net.IPEndPoint)listener.LocalEndpoint).Port }, directory, CancellationToken.None);
+            MAVLinkInterface Link()
+            {
+                object owned = typeof(NativeSimulationConnection).GetField("_owned", Hidden).GetValue(owner);
+                return (MAVLinkInterface)owned?.GetType().GetField("Link", Hidden).GetValue(owned);
+            }
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            while (Link()?.logfile == null && clock.ElapsedMilliseconds < 10000) { Thread.Sleep(10); }
+            Check(Link()?.logfile != null, "The connection to the simulator did not start: " + connect.Status + " " + connect.Exception);
+            ArmReader.Memory.Hear(Link().BaseStream, 1, 1, true, false, "", ArmReader.Time);
+            var view = ArmReader.Read();
+            Check(view.State == ArmState.None && view.OtherWords == "", "A simulation of NOMAD that has no connection is an aircraft: " +
+                view.State + ", " + view.OtherWords);
+            owner.CloseOwned();
+            // Mission Planner gives up its handshake after 30 s, and nothing here needs that end.
+            _ = connect.ContinueWith(ended => ended.Exception, System.Threading.Tasks.TaskScheduler.Default);
+        }
+        finally { OutputController.CurrentConnection = before; owner.CloseOwned(); listener.Stop(); foreach (var link in links) { link.Dispose(); } }
+    }
+
+    // The plugin connects the memory to the packets of each link when it starts, and removes it when it ends.
+    private static void ArmWithPlugin()
+    {
+        using var link = new SyntheticLink(1);
+        LinkPackets.Watch(link.Port);
+        ArmState State() => ArmReader.Read().State;
+        link.Raise(1, true); Check(State() == ArmState.Unknown, "A packet came to the arm state without the plugin: " + State());
+        NOMADPlugin.WatchConnection();
+        try { link.Raise(1, true); Check(State() == ArmState.Armed, "The plugin does not read the packets of a link: " + State()); }
+        finally { typeof(NOMADPlugin).GetMethod("StopCustomControls", Hidden).Invoke(new NOMADPlugin(), null); }
+        ArmReader.Memory.Clear();
+        link.Raise(1, true); Check(State() == ArmState.Unknown, "The arm state still reads packets after the plugin ended: " + State());
+    }
+
+    // Mission Planner disposes the NOMAD screen when the operator goes to a different page. The memory does not need it.
+    private static void ArmWithoutScreen()
+    {
+        using var link = new SyntheticLink(1);
+        using var service = new NotificationService();
+        var previous = NotificationService.Shared;
+        NotificationService.Shared = service;
+        try
+        {
+            NOMADMainScreen Screen()
+            {
+                var screen = new NOMADMainScreen(new NOMADConfig());
+                screen.Activate(); return screen;
+            }
+            link.Heartbeat(1, false); Screen().Dispose();
+            link.Heartbeat(1, true); link.Port.MAVlist.Clear(); link.Close();
+            using var again = Screen();
+            var header = (PageHeader)typeof(NOMADMainScreen).GetField("_pageHeader", Hidden).GetValue(again);
+            // The heartbeat can still be new.
+            Check(header.Arm.Words.Text == "ARMED" || WithoutSeconds(header.Arm.Words.Text) == "System 1 was armed N s ago, disconnected",
+                "The aircraft armed and lost its link while the screen was closed, and the header says: " + header.Arm.Words.Text);
+            again.Deactivate();
+        }
+        finally { NotificationService.Shared = previous; }
+    }
+
+    // The header on the real screen: which aircraft it talks about, and how fast it follows that aircraft.
     private static void HeaderOnScreen()
     {
         using var link = new SyntheticLink(2);
@@ -1289,31 +2055,33 @@ internal static partial class PluginUiTests
             // The slowest monitor interval that the settings accept.
             using var screen = new NOMADMainScreen(new NOMADConfig { AircraftName = "Survey Copter", LinkMonitorInterval = 5000 })
                 { Dock = DockStyle.Fill };
-            host.Controls.Add(screen); host.Show(); screen.Activate(); Application.DoEvents();
+            host.Controls.Add(screen); host.Show(); screen.Activate();
             var bar = (Control)typeof(NOMADMainScreen).GetField("_pageHeaderHost", Hidden).GetValue(screen);
-            string Header() => string.Join(" | ", Texts(((System.Windows.Forms.Integration.ElementHost)bar).Child));
-            // The name of the NOMAD profile would look like the live aircraft.
-            Check(Header() == "Dashboard | System 2", "The header does not name the selected system: " + Header());
-            void Expect(string words, string reason)
+            string Header() => string.Join(" | ", Texts(((System.Windows.Forms.Integration.ElementHost)bar).Child).Select(block => block.Text));
+            // The aircraft sends its heartbeat each 0.1 s, so a busy computer does not make it look silent.
+            void Expect(bool armed, int seconds, string words, string reason)
             {
                 var clock = System.Diagnostics.Stopwatch.StartNew();
-                while (Header() != words && clock.ElapsedMilliseconds < 2000) { Application.DoEvents(); Thread.Sleep(10); }
-                Check(Header() == words, $"{reason}, and after 2 s the header says '{Header()}'.");
+                do { link.Heartbeat(2, armed); Application.DoEvents(); Thread.Sleep(100); }
+                while (Header() != words && clock.ElapsedMilliseconds < seconds * 1000);
+                Check(Header() == words, $"{reason}, and after {seconds} s the header says '{Header()}'.");
             }
-            link.Port.sysidcurrent = 3; Expect("Dashboard | System 3", "The operator selected a different aircraft");
-            link.Close(); Expect("Dashboard", "The link closed");
+            // The name of the NOMAD profile would look like the live aircraft.
+            Expect(false, 2, "Dashboard | DISARMED | System 2", "The selected aircraft is disarmed");
+            Expect(true, 2, "Dashboard | ARMED | System 2", "The aircraft armed");
+            Expect(false, 6, "Dashboard | DISARMED | System 2", "The aircraft disarmed");
             Check(!bar.TabStop, "Tab stops at the header, which has no control.");
             screen.Deactivate();
         }
         finally { NotificationService.Shared = previous; }
     }
 
-    private static IEnumerable<string> Texts(System.Windows.DependencyObject part)
+    private static IEnumerable<System.Windows.Controls.TextBlock> Texts(System.Windows.DependencyObject part)
     {
         if (part is System.Windows.UIElement element && element.Visibility != System.Windows.Visibility.Visible) { yield break; }
-        if (part is System.Windows.Controls.TextBlock text && text.Text != "") { yield return text.Text; }
+        if (part is System.Windows.Controls.TextBlock text && text.Text != "") { yield return text; }
         for (int index = 0; index < System.Windows.Media.VisualTreeHelper.GetChildrenCount(part); index++)
-        { foreach (string below in Texts(System.Windows.Media.VisualTreeHelper.GetChild(part, index))) { yield return below; } }
+        { foreach (var below in Texts(System.Windows.Media.VisualTreeHelper.GetChild(part, index))) { yield return below; } }
     }
 
     // The oldest tracking events are at the end of a menu that is higher than the screen.
@@ -1390,6 +2158,7 @@ internal static partial class PluginUiTests
             Capture(screen, directory, "dashboard.png", new Size(1180, 760));
             Capture(settings, directory, "settings.png", settings.Size);
             Capture(input, directory, "input-editor.png", input.Size);
+            simulation.CreateControl(); Pump(() => HiddenField(simulation, "_wait") == null);
             Capture(simulation, directory, "simulation.png", new Size(1180, 760));
             Check(!simulationSession.Status.Active, "An inactive simulation render launched a simulator.");
             config.VideoInputs.Add(new VideoInputProfile { Name = "Example receiver", Url = "rtsp://camera.invalid/live" });

@@ -110,6 +110,7 @@ internal static partial class VideoLifetimeTests
                 long first = Revision();
 
                 var follow = GetField<TargetFollowController>(player, "_flightFollow");
+                peer.ReadyToFly();
                 Check(follow.Start() == null, "Selection flow: fly follow did not start: " + follow.Status);
                 SetField(player, "_flyFollowRevision", first);
                 player.SelectionDown(surface, left, new Point(10, 10), 1);
@@ -251,7 +252,7 @@ internal static partial class VideoLifetimeTests
                 System.IO.Directory.CreateDirectory(folder);
                 try
                 {
-                    Check(player.TakeSnapshot(folder) != null, "The snapshot was not saved");
+                    Check(SaveSnapshot(player, folder) != null, "The snapshot was not saved");
                     PlayerVisionFrame(player, pipeline, Color.Blue);
                     string status = GetField<System.Windows.Controls.TextBlock>(player, "_lblStatus").Text;
                     Check(status.StartsWith("Saved: "), "The next frame replaced the snapshot result: " + status);
@@ -609,6 +610,7 @@ internal static partial class VideoLifetimeTests
             {
                 Select(player, pipeline, () => player.RegionReady);
                 var follow = GetField<TargetFollowController>(player, "_flightFollow");
+                peer.ReadyToFly();
                 Check(follow.Start() == null, "Fly follow did not start: " + follow.Status);
                 SetField(player, "_flyFollowRevision", GetField<long>(player, "_regionRevision"));
                 return follow;

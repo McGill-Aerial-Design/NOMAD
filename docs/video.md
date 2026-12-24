@@ -6,9 +6,12 @@ the gimbal. Only explicit [fly follow](#fly-follow) moves the aircraft; payload 
 ## Video inputs
 
 In **Settings -> Video**, add a named **Network stream** or **Camera / capture card**
-input and Save. Editing a definition does not switch playback. Choose the active
+input and Save. A Save starts the Dashboard video again, and the HUD video if it played. It stops the
+video on the Video page. Click **Play** there. Choose the active
 input in Dashboard or Video; that selection is saved for the aircraft and updates
-HUD and both views. A stopped player stays stopped. Removing the final input leaves
+HUD and both views. A stopped HUD or Video page stays stopped. The Dashboard always plays the selected input.
+After an error it shows the text; click the picture to play again. When the camera sends no frames, the Dashboard
+shows "Video stale; waiting for frames" on the last picture. Removing the final input leaves
 video unconfigured. Profiles use `VideoInputs` and `SelectedVideoInputName`.
 
 For local capture, click **Refresh** and choose the Windows device. Refresh reads
@@ -103,7 +106,8 @@ that folds back (is not monotonic) inside the output view.
 The calibration scales with the frame width. The aspect ratio of the frame must be in 1% of the calibration aspect
 ratio. If not, video stops with an error, for example a 4:3 HDMI mode with a 16:9 calibration. A lens change starts
 the video again with the new lens. No frame from the earlier lens gets to a view or a tracker after the change.
-Two inputs with one source and different lenses cannot play at the same time.
+Two inputs with one source and different settings cannot play at the same time. After a change, a window waits until
+the old receiver closed. If another window still uses the old settings after 5 s, the window stops with an error.
 
 For Walksnail goggles with HDMI out:
 
@@ -139,8 +143,8 @@ These calibrations support normal position servos: PWM selects an angle.
 Continuous-rotation servos need a neutral/speed calibration and are not supported
 by this position mapping. Servo tracking uses image-error PID feedback, a filtered
 derivative, limited acceleration and anti-windup to move the requested position.
-The servo's own controller still drives its motor. The camera delay estimate and
-receiver buffering reduce feedback gain for delayed imagery. Measure the camera delay
+The servo's own controller still drives its motor. A longer time from the command to the
+picture gives a lower feedback gain. The camera delay check measures this time. Do the check
 on the Video page; wrong delay or angle calibration can still cause poor tracking.
 The tracking rate setting limits requested angle change, not measured shaft speed.
 NOMAD also uses the tracking rate as the slowest speed of the gimbal. Set it at or below the real gimbal speed.
@@ -174,8 +178,23 @@ calibration and telemetry checks pass. When the detector agrees with the tracked
 yellow tracker box gains green corners and the class caption. If a followed target is lost,
 the same class within one and a half box sizes of its last position is re-selected for up to
 3 s. **Auto follow** picks the most confident detection near the image center, re-finds it
-after brief loss and moves to the next one when it is gone. Stop, Clear, manual gimbal input,
-a mode change, Stop video or an aircraft change turns Auto follow off.
+after brief loss and moves to the next one when it is gone.
+
+The gimbal moves only for a request that is still valid. These events end Auto follow, a clicked detection that
+waits, and the 3 s memory. The gimbal follows again only after a new click, **Auto follow** or **Start tracking**:
+
+- **Stop tracking**, **Clear**, manual gimbal input, a change of the tracking mode, or a tracking request that failed.
+- The video stopped, ended or failed, or the page is hidden.
+- The media worker or the detector failed, **Detect** is off, or you select another detection model. **Detect** alone
+  then shows boxes only.
+- The aircraft, connection or camera input changed, or you saved Settings.
+- Gimbal tracking stopped because the video or the aircraft telemetry was too old, or the screen of NOMAD stood still.
+- The camera delay check or the airframe learning started.
+- Gimbal tracking started in another NOMAD window. This also stops the gimbal tracking of this window.
+- The tracker reports "identity lost": it sees two similar objects and cannot tell which one is the target.
+
+If the tracker cannot use a detection, Auto follow goes on with the next one.
+A clicked detection can start the gimbal only in the first 5 s after the click. After that, use **Start tracking**.
 The same controls work full screen. **Stop tracking** revokes future requests;
 an already-dispatched host helper may finish.
 
@@ -265,6 +284,8 @@ near the measured inliers before learning it.
 After visual uncertainty, three unique matches are required to resume an active
 intent. **Stop tracking**, manual input or stale imagery requires explicit
 **Start tracking** again after verification; visual recovery alone never rearms it.
+When NOMAD ends the gimbal tracking, the status bar keeps the reason until you start tracking again, select a target, click
+**Stop tracking** or move the gimbal. NOMAD also shows one alert and writes one log line.
 **Clear**, source/aircraft/profile changes discard the reference. Another view taking
 tracking ownership disarms the previous owner. These activation interlocks apply to Object too.
 Repetitive tiles, featureless surfaces, moving vegetation, parallax and large view
@@ -316,11 +337,64 @@ Fresh GPS/altitude, consistent HOME and a mount-target estimate reproject a veri
 point into a coarse search region. The amber diamond is a hint and never authorizes
 unseen-target steering. A contradictory unique visual match disables the prior.
 
-**Camera delay** is measured, not typed. Point the camera at a still scene, play live
-video and choose **⋯ → Measure delay**. NOMAD tilts the gimbal 10° four times, times
-the first changed frame after each command, saves the median less receiver buffering
-(0-2000 ms) to this camera and restores the gimbal angle. Settings shows the saved
-value. The hint requires bracketing telemetry history. Stale/missing data, changed
+**Camera delay** is measured, not typed. It is the time from the moment that a picture shows to its receipt.
+NOMAD uses it to find the aircraft and gimbal pose of each picture. The check and the poses use the clock of the
+autopilot (`TIMESYNC`), so the delay of the telemetry is not in the value.
+
+1. Point the camera at a still, bright scene with much detail.
+2. Click **Center** or **Look Down** in the gimbal window. The check starts from the angle that NOMAD sent last.
+3. Play live video and choose **⋯ → Measure delay**.
+4. Wait for 8 steps. To stop the check, choose **⋯ → Stop delay check**. The gimbal then goes back.
+
+Before each step, NOMAD waits until the picture is still for 3 s. Thus the late picture of an earlier movement does not
+count. In each step, the gimbal tilts 10°. NOMAD finds the time half way of the movement in the pictures and in the
+attitude reports of the gimbal. The difference is the camera delay. The time of the command and the start of the gimbal are not
+in it. NOMAD saves a value from -300 ms to 2000 ms in the camera profile. Settings shows the value.
+The status shows the new value and the value before it. If they are far apart, do the check again in another scene.
+
+The check gives a reason and saves no value in these cases:
+
+- The scene moves or has too little contrast. Choose a brighter scene with more detail.
+- The picture does not show clearly when the gimbal is half way. Choose a scene with more detail, or set a higher
+  gimbal speed for the check.
+- The autopilot sends no gimbal attitude report, or the reports are more than 150 ms apart.
+- The autopilot does not answer `TIMESYNC`.
+- The steps do not agree.
+
+In a simulation with 300 scenes for each link and gimbal speed, the largest error of a saved value was 27 ms on USB
+and LTE, and 56 ms on a serial telemetry link with 5% loss. No error was above 60 ms. This means fewer than about 1 of
+100 checks, not never. It is not confirmed with a real camera.
+
+A gimbal on NOMAD servo outputs does not report its angle. An autopilot mount of `MNT1_TYPE` 1 (servo), 2 (Solo),
+4 (SToRM32 with MAVLink), 7 (brushless PWM) or 13 (CADDX) reports its target, not its angle. NOMAD then uses
+the time when the aircraft received the command. Thus the time that the gimbal needs to move is in the value. In the
+simulation the value was up to 0.1 s too long for a fast gimbal and up to 0.2 s for a gimbal with 20°/s. The status,
+Settings and the preflight show "probably less". On a serial link with a very fast gimbal it was also up to 60 ms too
+short. NOMAD asks before it saves such a value:
+
+- **Yes** saves it. With a value that is too long, NOMAD puts targets, obstacles and marks at a wrong position. For 0.1 s
+  too long, the error is 1 m at 10 m/s, and 3° in a turn of 30°/s.
+- **No** keeps the saved value.
+
+**Measure again** when Settings or the preflight says so:
+
+- An older NOMAD version measured the value. NOMAD keeps it and does not correct it.
+- You changed the video source or the jitter buffer after the check.
+
+An older NOMAD version cannot read a profile with a new measurement. Before you go back to an older version, restore
+the copy of the profile file from before the update.
+
+The check does not start during a NOMAD flight command. It stops when one of these occurs:
+
+- The aircraft, its connection or the gimbal profile changes, or you save the settings.
+- You use a gimbal control, for example the joystick, **Center** or **Retract**, or gimbal tracking starts.
+- A NOMAD flight command starts, or you leave the Video page.
+
+A notification gives the reason. The check then sends nothing more, so the gimbal does not go back to its start
+angle. If the video stops, the gimbal goes back. If the link is busy at a test movement, the check stops. If it is busy
+at the return, NOMAD tries again for 2 s. A notification tells you if NOMAD could not send the gimbal back. A check that stops does not change the saved delay.
+
+The ground hint requires bracketing telemetry history. Stale/missing data, changed
 HOME/binding, shallow rays and unsupported ranges disable the hint. Visual tracking
 remains independent. No measured target coordinate is produced.
 
@@ -392,14 +466,16 @@ For a 1 m surface at 25 m, the error is about 4%. A camera tilt adds error away 
 
 At each freeze, NOMAD writes `snapshot_<n>.png` to a new folder in `NOMAD/geo-snapshots` under the host plugin
 data directory. **Save** writes `snapshot_<n>.json` beside it. The bar says "Saved" only after NOMAD writes the
-files. If the write fails, the bar shows the error and the snapshots stay unsaved. The JSON has the camera pose,
-the camera delay, the target height, the hover quality, the marks and the groups. These are camera estimates, not a
-measured survey.
+files. If the write fails, the bar shows the error and the snapshots stay unsaved. If a picture was not written at its
+freeze, **Save** writes the JSON and the bar says "Picture missing for snapshot" with its number. NOMAD does not keep
+the pixels, so freeze the frame again. The JSON has the camera pose, the camera delay, the target height, the hover
+quality, the marks and the groups. These are camera estimates, not a measured survey.
 
 The snapshots belong to one video stream, aircraft, connection and profile. When one of them changes, NOMAD saves
 the unsaved snapshots and then removes them. Video stop, video failure, camera input changes and a HOME or
 autopilot restart do the same. When Mission Planner closes, NOMAD saves unsaved snapshots and waits up to 3 s for
-the files.
+the files. When you close only the pop-out window, NOMAD saves them after the close. A notification tells you if that
+write fails.
 
 The Mission Planner Flight Data map shows each object as a pin and each group as a circle. The pins are read
 only. NOMAD removes them when you close the snapshots or Mission Planner.
@@ -561,7 +637,7 @@ Without these, NOMAD sends only the confirmed obstacles that it keeps.
 
 The pose of each scan comes from Mission Planner telemetry. At low stream rates (the SITL logs showed
 attitude at 4 Hz and position at 2 Hz), a fast turn moves far points by metres.
-Set **Config → Planner → Telemetry Rates** to 10 Hz or more for attitude and position.
+While **Depth** is on, NOMAD asks for 10 Hz. If the link does not give it, the preflight shows a warning.
 
 Limits:
 
@@ -606,7 +682,7 @@ relative to the aircraft, to a tilt between them.
 The mask uses the gimbal and aircraft pose at the capture time of the frame.
 Measure the camera delay before you fly with a mask (**More** → **Measure delay**).
 Without it, NOMAD uses the receipt time, and the mask moves before the image when the aircraft tilts.
-A servo mount reports its demand, not its angle. While the demand moves faster than **Tracking rate**, NOMAD has no
+A mount of type 1, 2, 4, 7 or 13 reports its target, not its angle. While the demand moves faster than **Tracking rate**, NOMAD has no
 gimbal pose: Depth makes no scan and is blind until the gimbal can be at the demand.
 
 In Gazebo, the aircraft body tilted 15° to 30° at 10°/s to 120°/s with a servo gimbal. The camera was level,
@@ -651,7 +727,17 @@ HOME or metric depth.
 
 While NOMAD learns, the scans are not masked, so the obstacle memory takes no new scans.
 ArduPilot gets only the obstacles that were confirmed before. During a sweep, keep the heading within 20°.
-Manual gimbal input, a refused gimbal command, arming, or **Depth** or the video off stops learning.
+A sweep stops for the same reasons as the [camera delay check](#gps-and-altitude-search-prediction): another gimbal
+control, gimbal tracking, another aircraft, connection or gimbal profile, saved settings, a NOMAD flight command, or
+another page. Arming also stops it. Without a heartbeat of the aircraft in the last 3.5 s, the sweep does not start, or it stops.
+NOMAD then sends no more gimbal commands, so the gimbal stays where it is. A notification gives the reason.
+A sweep also stops when a gimbal command is refused or gets no answer, when the link is busy for 2 s, or when
+**Depth** or the video goes off. After a refused command, the gimbal stays where it is, and a notification tells you.
+In the other cases, the gimbal goes back. A notification tells you if NOMAD could not send it back.
+The two sweeps must be for the same aircraft. If you change the aircraft, connect again or save the settings before
+**Continue**, learning ends. Start it again. It also ends when the aircraft arms, because the obstacle memory takes no
+scans while NOMAD learns.
+Between the two sweeps, you can go to another page.
 
 The model was trained on procedural multirotors in Gazebo and on real photos with no aircraft. On 57 unseen random
 multirotors that stand indoors, in a parking lot or on grass, the learned mask gets 97% of the depth cells correct
@@ -788,10 +874,13 @@ The same SITL compared other ArduPilot-owned ways to follow a target moving at 5
 
 During fly follow and fly to here, NOMAD's planner is the only obstacle avoidance on NOMAD's setpoints.
 NOMAD sends ArduPilot no `OBSTACLE_DISTANCE_3D` then. A hold inside these commands counts too.
-This applies to all video windows, also to a closed pop-out window that still has **Depth** on.
+This applies to all video windows. A close of the pop-out window ends its video, **Depth**, fly follow and fly to here.
+The NOMAD notifications then show how the command ended. If no hold went out, a red alert tells you to take over by
+radio if the aircraft flies on.
 NOMAD sends a zero-velocity setpoint for the hold. ArduCopter keeps it, and after `GUID_TIMEOUT` it stops and holds.
 Some holds end the command after 3 s (no target, no fresh obstacle scan). Others last until the cause clears or the
-operator stops: inside the standoff, no path in the camera view, or no clear turn.
+operator stops: inside the standoff, no path in the camera view, or no clear turn. When there is no path in the camera
+view, NOMAD does not fly where the camera does not look. Stop the command and fly around the obstacle by hand.
 At the start, NOMAD stops the points and then waits 2.5 s after the last point before the first setpoint.
 It sends nothing in this time: no zero-velocity setpoint either. The status and the badge show
 "waiting N s for ArduPilot to clear NOMAD's points". This occurs at each start, also right after a stop.
@@ -860,6 +949,9 @@ The operator stop, a lost target, a video end, a fault, **Save** in Settings and
   In this time, it keeps the link open for 100 ms after the write, because a link that closes at once can lose the hold.
 - **Another aircraft or link:** the hold goes to the aircraft that NOMAD commanded, if its own link is still open.
 - **Pilot mode change or disarm:** NOMAD sends nothing.
+- **Error in NOMAD:** if fly to here did not start, a notification tells "did not start". NOMAD sends no velocity for it.
+  The notification also tells if an earlier fly to here was stopped with its hold, or continues. An error in the update of a
+  running command, or in the video view, ends the command. A notification gives the error and what the aircraft got.
 - **Lost heartbeat:** after 3.5 s without a heartbeat, NOMAD ends the command, sends the hold and shows a red alert.
   Mission Planner reads no heartbeat while a write to a link is stalled. Thus an old heartbeat does not show that the
   pilot has the aircraft.
@@ -882,6 +974,8 @@ It is a toast, a row in the Dashboard and, with audio alerts on, speech.
 There is no alert when the pilot, Mission Planner or another station has the aircraft, or before the first velocity.
 If the hold goes out after the alert, or one of them takes the aircraft, the toast closes and the row shows the final
 status.
+After an error of NOMAD, there is always a notification. It is a warning when the aircraft has the hold or when it did not
+move.
 When Mission Planner exits, you normally do not see or hear this alert, because NOMAD closes at the same time.
 The NOMAD log has the status.
 
@@ -944,6 +1038,7 @@ The obstacle memory holds what ArduPilot gets:
 - The map follows what the camera sees now. When 3 scans in a row, 0.4 s or more apart, see through a cell to
   something farther,
   and do not hit it, NOMAD removes the cell. A person or deer that moves away leaves no old obstacle.
+  The camera must look at the place of the hits, to 4°. A trunk beside the view stays in the map.
   Confirmation needs only 0.1 s, but removal needs 0.4 s, as at 5 Hz. With 0.1 s at 30 Hz, the planner
   benchmark lost real trunks near the aircraft much more often (see [Path planner benchmark](#path-planner-benchmark)).
 - ArduPilot gets a confirmed cell for 10 s after its last confirmation.
@@ -1006,10 +1101,17 @@ Then come warnings, marked ! (amber). A warning never blocks the start:
 
 - Obstacle avoidance: "During fly follow and fly to here, NOMAD's planner is the only obstacle avoidance.
   ArduPilot avoidance acts when NOMAD does not command." This warning is always there.
+- Camera delay, when it is not measured, or when you must measure it again. The button then shows "Check" and not
+  "Ready". A camera delay of 500 ms or more blocks the start, because fly follow and fly to here do not use pictures
+  that are older than 0.5 s.
 - `PRX1_TYPE` (2) and `AVOID_ENABLE` (bit 1, value 2), when not set: ArduPilot brakes for NOMAD's obstacle points
   when you fly manually only with these values.
 - Other proximity sensor, when a `PRX*_TYPE` is not 0 or 2: ArduPilot also brakes at its own margin during NOMAD
   commands, and narrow gaps will hold.
+- Position reports, when they come too seldom or too late: "Positions come 2 times each second, 0.3 s late: NOMAD will
+  stop often. Increase the Position rate in Mission Planner." NOMAD measures them while **Depth** is on. It shows this
+  warning when a command would hold for more than 10% of the time. The warning comes about 7 s after you turn on
+  **Depth**, because NOMAD first asks for faster reports. During a command, a hold shows the same text.
 
 Each row shows the current value (**Now**) and the required value (**Needs**). A row that does not pass shows its fix.
 The flight mode shows the ArduCopter mode name, for example LOITER.
@@ -1026,21 +1128,64 @@ This point is where the target touches the ground. The box centre is higher, so 
 It sends GUIDED velocity setpoints at up to 10 Hz, at 5 m/s at most.
 The **Fly follow** tooltip shows the target range, the standoff and the commanded speed.
 NOMAD moves the aircraft only forward, inside the camera view less 5° on each side.
+This view has the heading of the video frame and starts at the present place of the aircraft. After a sideways drift,
+the camera has not seen a strip at one edge of it. With a drift of 2.5 m, this strip is up to 20 m long.
 The one exception is the move away from a point seen late, described below.
 The camera has not seen the space behind or beside the aircraft. A backward command becomes a hold.
 When the target is closer than the standoff, the aircraft holds and keeps facing it.
 The status bar then shows "Holding position, yaw only" with the target range and the standoff.
 With each setpoint, NOMAD plans a path to the standoff point around the confirmed obstacles within 30 m.
+The path, the range and the height start where the aircraft is now. This is the newest position report plus its
+velocity for its age. The pose of the video frame can be 0.5 s old, or 2.5 m behind at 5 m/s. Thus NOMAD takes only the
+heading of the camera view from it.
+
+The age of a position report includes the delay of the telemetry link:
+
+- NOMAD asks the autopilot for its clock with `TIMESYNC`, one time each second while a video plays.
+- One slow answer makes the age of the position too large for some seconds. NOMAD compares it with the fastest answer of
+  the last 10 s. The aircraft must be able to stop clear for each age between the largest and the smallest one.
+- The age is an upper limit. It is the true age plus the time that a message needs from NOMAD to the aircraft. If this
+  time becomes longer, the age shows it after 1 s to 2 s. Until then, the stop rule expects a brake too early. If it
+  becomes shorter after more than 10 s, the next answer shows it, also after about 1 s.
+- Fly to here and fly follow do not start when the newest position is more than 0.65 s old. The text shows the cause.
+- With an older position the aircraft flies slower: at most 5 m/s at 0.35 s, 3.5 m/s at 0.5 s and 2 m/s at 0.65 s.
+  Below 0.35 s, it flies at most 1.75 m in the age of the position (17.5 m/s at 0.1 s).
+- During a command, a position more than 0.65 s old gives a hold. The aircraft goes on with the next report that is new enough.
+  Fly to here stops after 3 s of holds.
+- Without an answer from the clock for 10 s, NOMAD cannot measure the delay. Then the commands hold or do not start.
+
+The aircraft and gimbal pose of a video frame uses the same clock. Each report counts from the
+time at which the autopilot made it, not from its arrival. With the arrival time, a delay of 0.25 s puts a trunk on the
+map 1.25 m from its place at 5 m/s. NOMAD takes the two ways of the link as equally long. If they are not, the error is
+half of the difference. Without the clock there is no pose: the **Depth** tooltip shows the cause, the map gets no new
+obstacles, and the commands hold with this cause. If the clock comes back within 3 s, the command goes on. After 3 s it
+stops, and it does not start again by itself.
+
+While **Depth** is on, NOMAD asks the autopilot for position and attitude reports at 10 Hz. It does not ask if they
+already come that fast. It asks 3 times at most for each connection, aircraft and autopilot start, and again after a
+break of 2 s in the reports. Turn on **Depth** before you arm, about 10 s before you start a command.
+The faster reports use about 0.7 kB/s of the link. When you turn off **Depth**, change the aircraft or close Mission
+Planner, the rates of Mission Planner come back. If this one message is lost, the aircraft keeps 10 Hz until
+it restarts. With fewer reports, the aircraft makes short holds. This table shows how much of the time a command holds.
+The delay is the way down plus the way up, and each report needs 0 s to 0.2 s more (calculated, 2026-12-23):
+
+| Position rate | 0.1 s delay | 0.2 s delay | 0.3 s delay | 0.4 s delay | 0.5 s delay |
+|---|---|---|---|---|---|
+| 2 Hz | 7% | 24% | 44% | 64% | 84% |
+| 4 Hz | 0% | 0% | 9% | 38% | 76% |
+| 5 Hz | 0% | 0% | 0% | 18% | 60% |
+| 10 Hz | 0% | 0% | 0% | 0% | 30% |
+
 The path keeps 1 m from each obstacle point and prefers the middle of a gap.
-The aircraft itself can pass nearer (0.47 m from a trunk surface in the benchmark below).
+The aircraft itself can pass nearer (0.38 m from a trunk surface in the benchmark below).
 The path stays inside the camera view. If no such path exists, the aircraft holds.
 If the straight line is clear, NOMAD does not change the command.
 Otherwise the aircraft flies toward the path point 1 s ahead and slows before turns.
 Then NOMAD applies the stop rule. It sends a command only if the aircraft can still stop after it without
-coming nearer than 1 m to a mapped obstacle point. The rollout starts from the reported velocity and acceleration,
-at the time of the position report. It replays the setpoints that NOMAD wrote to the link and that ArduCopter has
-not yet applied. Then it flies this command for `GUID_TIMEOUT`, because ArduCopter keeps a setpoint that long if
-NOMAD or the link stops. Then it stops. It uses four responses and the segments between them:
+coming nearer than 1 m to a mapped obstacle point. The rollout starts from the reported position, velocity and
+acceleration, at the time of the position report. It replays the setpoints that NOMAD wrote to the link and that
+ArduCopter has not yet applied. Then it flies this command for `GUID_TIMEOUT`, because ArduCopter keeps a setpoint
+that long if NOMAD or the link stops. Then it stops. It uses four responses and the segments between them:
 
 | Response | Delay | Time constant | Acceleration | Jerk | Stop from 3 m/s | Stop from 5 m/s |
 |---|---|---|---|---|---|---|
@@ -1102,7 +1247,7 @@ See [How depth becomes obstacle distance](#how-depth-becomes-obstacle-distance).
 | The obstacle memory has no scan for this HOME and link (new HOME, reboot, new link or **Clear**) | Zero-velocity hold until the next scan. The planner and the stop rule need that scan |
 | No measured target for 3 s (4 s when following a prediction) | Fly follow stops. It sends one zero-velocity hold if the aircraft is still armed in GUIDED |
 | **Stop fly follow**, gimbal tracking stopped or retired, new selection, video stopped | One zero-velocity hold if the aircraft is still armed in GUIDED. The status shows the [result](#end-of-a-nomad-command) |
-| A software fault in the fly follow update | Fly follow stops, with one zero-velocity hold under the same condition. The status bar and the log show the fault. Video, gimbal tracking and depth continue, and NOMAD sends the obstacle points to ArduPilot again |
+| A software fault in the fly follow update | Fly follow stops, with one zero-velocity hold under the same condition. A notification and the log show the fault. Video, gimbal tracking and depth continue, and NOMAD sends the obstacle points to ArduPilot again |
 | Gimbal tracking paused (target searching) | The gimbal holds. Fly follow predicts or holds as above, and resumes on the same verified target |
 | Pilot changes mode or disarms (seen at the next heartbeat) | Fly follow stops and sends nothing |
 | The operator selects another aircraft or link | Fly follow stops. The old aircraft gets one zero-velocity hold if its link is open and it is still armed in GUIDED |
@@ -1121,6 +1266,12 @@ The benchmark flies fly follow through seeded trunk corridors, 30 m wide, to a t
 A trunk always blocks the straight line. Trunks are at least 3 m apart.
 In the walled case, walls close both sides and the start.
 A synthetic camera (90° view, 4 Hz, 40 m) feeds the obstacle memory 0.3 s or 0.5 s late.
+The camera heading comes from a frame that is 0.5 s old. This is the oldest frame that NOMAD accepts.
+In the "10 Hz" rows, a position report comes each 0.1 s. The number is the delay down plus up. These rows must arrive.
+In the "old report" rows, a position report comes each 0.5 s and is 0.5 s late, thus 0.5 s to 0.95 s old.
+In the "late link" rows, the link is good for 6 s, then each report is 0.6 s late.
+In the "old report" and "late link" rows, NOMAD must hold. The aircraft does not have to reach the target, but the
+clearance limit is the same.
 Depth is exact, or it has the error that Gazebo tier 2 measured on trunks:
 −20% at 6 m to +15% at 28 m, plus 5% noise.
 The real obstacle memory, follow law, planner and stop rule command the aircraft.
@@ -1133,68 +1284,111 @@ planner's own responses. After each setpoint, a stop must still be possible. The
 The model aircraft use the responses of the stop rule, a middle one, and two outside the envelope:
 "faster" (no delay, 0.15 s, 7.5 m/s², 12 m/s³) and "slower" (0.5 s, 0.7 s, 1.8 m/s², 3.2 m/s³).
 `GUID_TIMEOUT` is 0.5 s unless the table says 3 s. Results for 10 seeds, open and walled corridors together
-(20 runs a row, 2026-12-10):
+(20 runs for each aircraft, 2026-12-22):
 
 | Aircraft | Depth, delay | Reached | Collisions | Nearest trunk | Mean time |
 |---|---|---|---|---|---|
-| Middle | Exact, 0.3 s | 20 | 0 | 0.84 m | 21.3 s |
-| Middle | Exact, 0.5 s | 19 | 0 | 0.50 m | 21.3 s |
-| Middle | Error, 0.3 s | 20 | 0 | 0.97 m | 25.9 s |
-| Fast, Slow | Exact, 0.3 s | 40 | 0 | 0.80 m | 21.4 s |
-| Fastest, Slowest | Exact, 0.3 s | 38 | 0 | 0.72 m | 22.1 s |
-| Middle, `GUID_TIMEOUT` 3 s | Exact, 0.3 s | 20 | 0 | 0.74 m | 30.0 s |
-| Faster, slower (outside) | Exact, 0.3 s | 40 | 0 | 0.47 m | 26.4 s |
-| Stall: NOMAD sends nothing after 4 s to 16 s | Exact, 0.3 s | — | 0 of 60 | 0.80 m | — |
+| Middle | Exact, 0.3 s | 20 | 0 | 0.82 m | 21.5 s |
+| Middle | Exact, 0.5 s | 20 | 0 | 0.86 m | 21.8 s |
+| Middle | Error, 0.3 s | 20 | 0 | 0.91 m | 26.6 s |
+| Fast, Slow | Exact, 0.3 s | 39 | 0 | 0.78 m | 22.1 s |
+| Fastest, Slowest | Exact, 0.3 s | 40 | 0 | 0.69 m | 24.1 s |
+| Middle, `GUID_TIMEOUT` 3 s | Exact, 0.3 s | 20 | 0 | 0.77 m | 30.0 s |
+| Faster, slower (outside) | Exact, 0.3 s | 39 | 0 | 0.38 m | 26.8 s |
+| Stall: NOMAD sends nothing after 4 s to 16 s | Exact, 0.3 s | — | 0 of 60 | 0.86 m | — |
 
-The 3 runs that did not reach hold in front of a trunk that closes the camera view. That is safe.
-The path is 1.03 to 1.11 times the straight line. The oracle path is 1.012 times.
-A plan takes 2 ms to 4 ms on average and 14 ms at most (4 responses, 0.01 s steps). A setpoint lasts 100 ms.
+Two runs did not reach the target in 120 s.
+The path is 1.04 to 1.11 times the straight line. The oracle path is 1.012 times.
+A plan took 8 ms on average and 14 ms at most, with other programs on the CPU. A setpoint lasts 100 ms.
+
+The case "path planner with old poses" (set `NOMAD_PLANNER_AGE=1`) changes the age of the frame and of the position
+report. Each row has the middle, fast and slow aircraft, 10 seeds, open and walled (60 runs, 2026-12-22).
+"Before" is the version that measured the obstacles from the pose of the frame:
+
+| Frame age | Report age | Reached | Collisions | Nearest trunk | Before: reached | Collisions | Nearest trunk |
+|---|---|---|---|---|---|---|---|
+| 0 s | 0 s | 59 | 0 | 0.80 m | 59 | 0 | 0.80 m |
+| 0.2 s | 0 s | 58 | 0 | 0.80 m | 58 | 0 | 0.73 m |
+| 0.3 s | 0 s | 59 | 0 | 0.71 m | 59 | 0 | 0.59 m |
+| 0.4 s | 0 s | 59 | 0 | 0.70 m | 60 | 0 | 0.44 m |
+| 0.5 s | 0 s | 59 | 0 | 0.78 m | 60 | 7 | −0.15 m |
+| 0.5 s | 0.1 s to 0.15 s | 59 | 0 | 0.71 m | 59 | 0 | 0.52 m |
+| 0.5 s | 0 s to 0.45 s | 60 | 0 | 0.53 m | 59 | 0 | 0.68 m |
+| 0.5 s | 0.2 s to 0.65 s | 58 | 0 | 0.59 m | 54 | 0 | 0.77 m |
+| 0.5 s | 0.5 s to 0.95 s | 59 | 0 | 0.35 m | 59 | 0 | 0.46 m |
+
+`NOMAD_PLANNER_AGE=late` gives the reason for the speed limit with late reports. Each row has 40 seeds (240 runs,
+2026-12-23). "Up" is the delay to the aircraft, "down" is the delay of its reports:
+
+| Reports | Up, down | Reached | Collisions | Nearest trunk | Mean time | No limit: reached | Collisions | Nearest trunk | Mean time |
+|---|---|---|---|---|---|---|---|---|---|
+| 10 Hz | 0.2 s, 0.2 s | 232 | 0 | 0.69 m | 24.7 s | 235 | 0 | 0.45 m | 26.0 s |
+| 10 Hz | 0.4 s, 0.1 s | 225 | 0 | 0.54 m | 29.7 s | 233 | 1 | −0.16 m | 27.7 s |
+| 10 Hz | 0.2 s, 0.3 s | 235 | 0 | 0.53 m | 29.0 s | 235 | 3 | 0.28 m | 26.6 s |
+| 10 Hz | 0.25 s, 0.25 s | 235 | 0 | 0.70 m | 30.5 s | 229 | 5 | 0.12 m | 29.5 s |
+| 10 Hz | 0.3 s, 0.3 s | 230 | 0 | 0.64 m | 37.5 s | 229 | 0 | 0.44 m | 29.9 s |
+| 5 Hz | 0.2 s, 0.3 s | 234 | 0 | 0.53 m | 32.1 s | 229 | 3 | 0.21 m | 29.9 s |
+
+The columns without a limit are from an earlier version of the bench of the same day.
+
+`NOMAD_PLANNER_AGE=change` has links that change in the flight. Each way needs 0.1 s, with reports at 10 Hz (240 runs for
+each row, 2026-12-23):
+
+| Change | Reached | Collisions | Nearest trunk | Mean time |
+|---|---|---|---|---|
+| The way up needs 0.3 s from 6 s on | 237 | 1 | 0.09 m | 24.1 s |
+| The way up needs 0.5 s from 6 s on | 225 | 0 | 0.67 m | 31.5 s |
+| One clock answer each 5 s is 0.1 s slower | 236 | 0 | 0.60 m | 22.9 s |
+| One clock answer each 5 s is 0.2 s slower | 237 | 0 | 0.50 m | 23.5 s |
+| One clock answer each 5 s is 0.4 s slower | 240 | 0 | 0.43 m | 27.9 s |
+
+With only the largest age, the last row had 3 collisions. The collision in the first row has a different cause. The trunk
+was behind a nearer trunk. The camera saw it again only 6 m ahead, at 4.5 m/s. The stop rule includes only obstacles that
+the camera has seen, so an obstacle behind a different one is a danger at each speed that needs more than this range to stop.
+
+In the last three rows of the table before it, the version before had more clearance. An old report still costs clearance now. Reports 0.5 s to 0.95 s old leave no margin to the 0.35 m vehicle radius.
 
 The 10-seed result for the slower aircraft is not a safe result. With 40 seeds, it hits trunks at all
 depth scan rates. The stop rule does not include this aircraft. Results for exact depth, open and walled
-corridors together (2026-12-11). Each rate uses the same seeds. The bench time step is 0.05 s:
+corridors together (2026-12-22). Each rate uses the same seeds. The bench time step is 0.05 s:
 
 | Depth scan, delay | In envelope: reached of 180 | Collisions | Nearest trunk | Slower: reached of 80 | Collisions | Nearest trunk |
 |---|---|---|---|---|---|---|
-| 4 Hz, 0.3 s | 177 | 0 | 0.69 m | 69 | 5 | −0.28 m |
-| 10 Hz, 0.27 s | 179 | 0 | 0.68 m | 72 | 10 | −0.17 m |
-| 15 Hz, 0.27 s | 170 | 0 | 0.73 m | 72 | 7 | 0.18 m |
-| 30 Hz, 0.27 s | 177 | 0 | 0.63 m | 72 | 8 | −0.02 m |
-| 30 Hz, 0.27 s, removal after 0.4 s | 179 | 0 | 0.65 m | 75 | 7 | 0.05 m |
+| 4 Hz, 0.3 s | 177 | 0 | 0.74 m | 73 | 2 | −0.23 m |
+| 10 Hz, 0.27 s | 175 | 0 | 0.74 m | 73 | 8 | 0.03 m |
+| 15 Hz, 0.27 s | 174 | 0 | 0.66 m | 69 | 5 | 0.32 m |
+| 30 Hz, 0.27 s | 174 | 0 | 0.41 m | 73 | 6 | 0.19 m |
 
-The first four rows remove a seen-through cell after 0.1 s. The last row uses the present rule.
-In the envelope, the bench lost a trunk within 5 m 497 times at 30 Hz with 0.1 s, 35 times with 0.4 s and
-14 times at 4 Hz.
+At 30 Hz, one run in the envelope came nearer than 0.45 m.
 
 "In envelope" is the middle, fast and slow aircraft, 30 seeds each. The slower aircraft uses 40 seeds.
-The mean time to the target is 21.7 s to 21.9 s in the envelope and 33.8 s to 35.4 s for the slower aircraft.
-At 15 Hz, the slow aircraft reached 50 of 60.
-Seed by seed, 30 Hz gives the slower aircraft more clearance than 4 Hz on 47 of 80 runs (mean change −0.007 m).
-At 30 Hz with a 0.3 s delay, the slower aircraft has 4 collisions. A small change in the model changes the count.
+The mean time to the target is 21.8 s to 22.2 s in the envelope and 33.9 s to 35.5 s for the slower aircraft.
+The earlier bench (2026-12-11, no age of the frame) also gave these results:
+the bench lost a trunk within 5 m 497 times at 30 Hz with cell removal after 0.1 s, and 35 times with the present 0.4 s.
 Every trunk that the slower aircraft hit was first in the obstacle memory 3.8 s or more before the contact.
 Thus, the cause is the response of the aircraft, not a late obstacle.
 
 CPU depth gives one depth frame every 0.6 s to 0.7 s, about 0.7 s late. The case
 "path planner at slow depth scan rates" (set `NOMAD_PLANNER_CPU=1`) flies the in-envelope aircraft at slower rates.
-It uses 30 seeds, open and walled corridors (180 runs a row, exact depth, 2026-12-11).
+It uses 30 seeds, open and walled corridors (180 runs a row, exact depth, 2026-12-22).
 The bench has no 1 s obstacle age hold, so it shows the effect of the scan rate alone:
 
 | Depth scan, delay | Speed | Reached of 180 | Collisions | Nearest trunk | Runs nearer than 1 m | Mean time |
 |---|---|---|---|---|---|---|
-| 2.5 Hz (0.4 s), 0.5 s | 5 m/s | 178 | 6 | 0.08 m | 92 | 22.4 s |
-| 1.5 Hz (0.65 s), 0.7 s | 5 m/s | 175 | 59 | −0.32 m | 145 | 22.7 s |
-| 1.5 Hz (0.65 s), 0.9 s | 5 m/s | 170 | 67 | −0.31 m | 146 | 23.2 s |
-| 1.5 Hz (0.65 s), 0.7 s | 3 m/s | 172 | 2 | 0.03 m | 71 | 29.6 s |
-| 1.5 Hz (0.65 s), 0.7 s | 2 m/s | 177 | 0 | 0.68 m | 68 | 41.9 s |
+| 2.5 Hz (0.4 s), 0.5 s | 5 m/s | 173 | 12 | −0.30 m | 90 | 22.8 s |
+| 1.5 Hz (0.65 s), 0.7 s | 5 m/s | 172 | 30 | −0.27 m | 123 | 23.4 s |
+| 1.5 Hz (0.65 s), 0.9 s | 5 m/s | 175 | 60 | −0.29 m | 131 | 23.0 s |
+| 1.5 Hz (0.65 s), 0.7 s | 3 m/s | 180 | 2 | −0.06 m | 73 | 30.3 s |
+| 1.5 Hz (0.65 s), 0.7 s | 2 m/s | 180 | 0 | 0.50 m | 55 | 42.7 s |
 
-At the default 5 m/s, 0.25 s (4 Hz, the tables above) is the slowest rate with 0 collisions. At 0.4 s, 6 runs hit.
+At the default 5 m/s, 0.25 s (4 Hz, the tables above) is the slowest rate with 0 collisions. At 0.4 s, there are 12.
 Thus fly follow needs one depth frame every 0.25 s or less. The preflight refuses a slower rate.
-At CPU rate, 2 m/s gave 0 collisions with 0.68 m clearance, near the 4 Hz result (0.69 m). NOMAD does not use it:
+At CPU rate, 2 m/s gave 0 collisions with 0.50 m clearance (0.74 m at 4 Hz). NOMAD does not use it:
 - No tested speed keeps 1 m from the trunks at CPU rate.
 - At CPU rate the obstacle scan becomes about 1.35 s old before the next one. The 1 s age limit then holds the
   aircraft between scans, and the bench does not model this hold.
 
-Progress on the same model aircraft (in-envelope runs, 2026-12-10):
+Progress on the same model aircraft (in-envelope runs, 2026-12-10, bench without an age of the frame):
 
 | Version | Collisions | Reached |
 |---|---|---|
@@ -1216,7 +1410,8 @@ so only NOMAD avoids the trunks.
 2. Run `python scripts/simulation/follow_planner_sitl.py --sitl "%USERPROFILE%/Documents/Mission Planner/sitl"`.
 3. Add `--walled`, `--hold 3` (`GUID_TIMEOUT`) or `--stall 3` (NOMAD stops sending) for the other cases.
 
-Results for seeds 1 to 10 (2026-12-10). A stall run stops NOMAD at 3 s + 1.3 s × seed:
+Results for seeds 1 to 10 (2026-12-10, before the bench had an age of the frame).
+A stall run stops NOMAD at 3 s + 1.3 s × seed:
 
 | Case | Runs | Reached | Collisions | Nearest trunk | Mean time |
 |---|---|---|---|---|---|
@@ -1276,7 +1471,7 @@ Start checks (the fly follow checks, with these changes):
 | Obstacle scan (fly to here) | A scan in the last 1 s. Fly where Depth sees the ground ahead. |
 | Aircraft link, vehicle, armed, flight mode | ArduCopter, armed, GUIDED. |
 | `GUID_TIMEOUT` | As for fly follow. |
-| Warnings | As for fly follow: the avoidance division, `PRX1_TYPE`, `AVOID_ENABLE` and another proximity sensor. |
+| Warnings | As for fly follow: the avoidance division, camera delay, `PRX1_TYPE`, `AVOID_ENABLE` and another proximity sensor. |
 | Goal | 2 m to 300 m from the aircraft, and not within 1 m of a mapped obstacle point. |
 
 Fly follow and fly to here do not run at the same time. NOMAD refuses the second command.
