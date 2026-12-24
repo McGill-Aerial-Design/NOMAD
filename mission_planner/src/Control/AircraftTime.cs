@@ -47,13 +47,14 @@ namespace NOMAD.MissionPlanner
         }
 
         // Others also use this message, so only an answer to one of these requests counts.
-        internal void Read(MAVLink.mavlink_timesync_t answer)
+        internal bool Read(MAVLink.mavlink_timesync_t answer)
         {
             lock (_gate)
             {
-                if (answer.tc1 <= 0 || !_requests.Remove(answer.ts1)) { return; }
+                if (answer.tc1 <= 0 || !_requests.Remove(answer.ts1)) { return false; }
                 // An earlier time: the autopilot started again.
                 if (_bootNs == 0 || answer.tc1 < _bootNs || answer.tc1 - _bootNs > RenewNs) { _bootNs = answer.tc1; }
+                return true;
             }
         }
 

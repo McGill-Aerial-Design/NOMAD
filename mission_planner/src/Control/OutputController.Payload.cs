@@ -195,8 +195,8 @@ namespace NOMAD.MissionPlanner
                 var clock = Stopwatch.StartNew();
                 long next = 0, ask = long.MaxValue, asked = long.MaxValue, first = 0, last = 0;
                 int writes = 0, most = safe ? int.MaxValue : check.Once ? 1 : SetWrites, asks = 0;
-                // Since when the aircraft tells that the output is different, or answers without this relay. Not the time of
-                // an outage: a Safe must not end at the first answer after it.
+                // Since when the aircraft tells that the output is different, or answers without this relay. An outage starts
+                // this time again: a Safe must not end during it or at the first answer after it.
                 long? problem = null;
                 object time = null;
                 AddCheck(check);
@@ -205,7 +205,9 @@ namespace NOMAD.MissionPlanner
                     while (goesOn())
                     {
                         long now = clock.ElapsedMilliseconds;
-                        if (!check.Differs && !check.NotReported) { problem = null; } else if (!problem.HasValue) { problem = now; }
+                        bool answers = check.Answers(3 * WriteMs);
+                        if (!answers) { asks = 0; }
+                        if (!answers || (!check.Differs && !check.NotReported)) { problem = null; } else if (!problem.HasValue) { problem = now; }
                         if (writes != 0 && safe && OtherWroteSince((System, Component), check.Relay, check.Channel, check.Written))
                         {
                             // The other command can move the output after the Safe. So the Safe goes out again, 10 times each
@@ -248,7 +250,7 @@ namespace NOMAD.MissionPlanner
                             ask = long.MaxValue;
                             // The check of the termination also uses REQUEST_MESSAGE, and a refusal does not name its message. So an
                             // aircraft that answers and does not know RELAY_STATUS gets only 3 of them.
-                            if (check.NotReported) { asked = Math.Min(asked, now); asks++; }
+                            if (answers && check.NotReported) { asked = Math.Min(asked, now); asks++; }
                             if (asks <= 3 || !check.NotReported)
                             { await Task.Run(() => RequestReport(check.Relay)).ConfigureAwait(false); }
                         }

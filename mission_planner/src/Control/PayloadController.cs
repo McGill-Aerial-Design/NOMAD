@@ -19,13 +19,17 @@ namespace NOMAD.MissionPlanner
             internal string Intent;
             internal readonly HashSet<string> NeutralInputs = new HashSet<string>();
             internal bool Known, Active;
-            internal bool LastActivationBusy;
+            // The input control whose last activation did not go out: the link was busy or stalled, or the input changed. An
+            // axis tries it again. Null for the panel: an axis must not move the payload after a click there.
+            internal string Unsent;
             // The last PWM that NOMAD wrote and that the aircraft reported. Null when that is not known.
             internal int? TargetPwm;
             // The last PWM that NOMAD wrote, if it is not confirmed.
             internal int? SentPwm;
-            // Activations until now. A new position ends the confirmation of the one before.
+            // Activations that went out until now. A new position ends the confirmation of the one before.
             internal int Activations;
+            // The aircraft and connection (generation) of the last one, and of the last Safe request.
+            internal long ActivationGeneration, SafeGeneration;
             internal long OutcomeTicks;
             internal string Status = "";
             // Safe requests until now. An axis and an activation compare it to see that a Safe retired them.
@@ -175,8 +179,8 @@ namespace NOMAD.MissionPlanner
             }
             UnsentSafeChanged?.Invoke(id);
         }
-        internal bool LastActivationWasBusy(string id)
-        { lock (_gate) { return _states.TryGetValue(id, out var state) && state.LastActivationBusy; } }
+        internal bool LastActivationUnsent(string id, string inputId)
+        { lock (_gate) { return _states.TryGetValue(id, out var state) && state.Unsent != null && state.Unsent == inputId; } }
         // Settings and the plugin exit wait here. A link that stays busy or stalls must not hold them, so the wait has a limit.
         // An activation goes on after the limit, and Settings cannot save while it does.
         internal Task WaitForPendingAsync(int limitMs = 3000)
@@ -232,8 +236,8 @@ namespace NOMAD.MissionPlanner
                 { return SetStatus(id, "Invalid payload action or position; no command sent."); }
                 if (safe)
                 {
-                    state.LastActivationBusy = false;
-                    Interlocked.Increment(ref state.Safes);
+                    state.Unsent = null;
+                    Interlocked.Increment(ref state.Safes); state.SafeGeneration = target.Generation;
                     // Tracking and a held stick of a servo gimbal on this output stop: they must not move the payload off its Safe.
                     if (!definition.Relay) { GimbalController.NotifyServoInput(_config, definition.Channel, definition.Safe); }
                     // A Safe for the aircraft before a change does not hold the Safe for this aircraft.
@@ -267,9 +271,8 @@ namespace NOMAD.MissionPlanner
                 if (definition.Timed && !ReserveRepeat(definition.Id))
                 { return SetStatus(id, "Another timed action is active."); }
                 _busy = true;
-                state.LastActivationBusy = false;
-                int number = Interlocked.Increment(ref state.Activations);
-                var activating = ActivateAsync(definition, state, operation, value, target, inputStillCurrent, state.Safes, number);
+                state.Unsent = null;
+                var activating = ActivateAsync(definition, state, operation, value, target, inputStillCurrent, state.Safes, inputId);
                 _pending = _pending.IsCompleted ? activating : Task.WhenAll(_pending, activating);
                 return activating;
             }
@@ -331,6 +334,8 @@ namespace NOMAD.MissionPlanner
             internal OutputController.NativeTarget Target;
             internal OutputCheck Check;
             internal Func<bool> Stopped, Current;
+            // Runs in the write lock, directly before the first write.
+            internal Action First;
             private readonly Stopwatch _age = Stopwatch.StartNew();
             private long _checked;
 
@@ -347,14 +352,20 @@ namespace NOMAD.MissionPlanner
                 return true;
             }
             // Runs in the write lock, so it takes no lock.
-            internal bool Allowed() => !Stopped() && (Check.Written != 0 ||
-                _age.ElapsedMilliseconds - Volatile.Read(ref _checked) < FreshMs);
+            internal bool Allowed()
+            {
+                if (Stopped()) { return false; }
+                if (Check.Written != 0) { return true; }
+                if (_age.ElapsedMilliseconds - Volatile.Read(ref _checked) >= FreshMs) { return false; }
+                First();
+                return true;
+            }
         }
 
         private async Task<string> ActivateAsync(PayloadDefinition definition, State state, string operation,
-            double? value, OutputController.NativeTarget target, Func<bool> current, int safes, int number)
+            double? value, OutputController.NativeTarget target, Func<bool> current, int safes, string inputId)
         {
-            int pwm = definition.ServoPwm(operation, value);
+            int pwm = definition.ServoPwm(operation, value), number = 0;
             // After a pulse, the output must be at Safe again.
             var check = definition.Behavior == "RelayPulse" ? target.Check(MAVLink.MAV_CMD.DO_REPEAT_RELAY, true, definition.Channel, 0,
                     1, 2 * definition.PulseMs / 1000f) :
@@ -373,7 +384,7 @@ namespace NOMAD.MissionPlanner
             {
                 // A Safe of this payload tells the status.
                 lock (_gate) { if (safes != state.Safes) { return Task.FromResult(state.Status); } }
-                return SetStatus(definition.Id, message);
+                return SetStatus(definition.Id, Named(target, message));
             }
             // Null: no certain outcome.
             Task<string> Finish(bool? confirmed, bool locks, string message)
@@ -381,8 +392,15 @@ namespace NOMAD.MissionPlanner
                 bool same = target.IsCurrent;
                 lock (_gate)
                 {
-                    // A Safe of this payload set the lock. A newer position tells its own outcome.
-                    if (safes != state.Safes || number != state.Activations) { return Task.FromResult(state.Status); }
+                    // A Safe of this payload set the lock. A newer position tells its own outcome. But one for a different
+                    // aircraft tells nothing about this aircraft.
+                    if (safes != state.Safes || number != state.Activations)
+                    {
+                        if (!same && (safes == state.Safes || state.SafeGeneration != target.Generation) &&
+                            (number == state.Activations || Interlocked.Read(ref state.ActivationGeneration) != target.Generation))
+                        { SetLock(definition, target, message); }
+                        return Task.FromResult(state.Status);
+                    }
                     if (locks || !same) { SetLock(definition, target, message); }
                     state.Known = confirmed == true && same;
                     state.Active = true;
@@ -393,7 +411,11 @@ namespace NOMAD.MissionPlanner
                 return Show(message);
             }
             // Its age starts before the read of the trim: that read can also wait for a stalled link.
-            var admission = new Admission { Target = target, Check = check, Current = current, Stopped = Stopped };
+            var admission = new Admission { Target = target, Check = check, Current = current, Stopped = Stopped, First = () =>
+            {
+                Interlocked.Exchange(ref state.ActivationGeneration, target.Generation);
+                number = Interlocked.Increment(ref state.Activations);
+            } };
             try
             {
                 if (definition.Behavior == "ServoBidirectional")
@@ -423,11 +445,15 @@ namespace NOMAD.MissionPlanner
             }
             catch (OutputController.NativeRequestBusyException)
             {
-                lock (_gate) { state.LastActivationBusy = true; }
+                lock (_gate) { state.Unsent = inputId; }
                 return await Show("Mission Planner is busy; no activation sent.");
             }
             // Nothing of this action went out, so it does not change what NOMAD knows of the payload.
-            catch (OutputController.CommandNotSentException error) { return await Show(error.Message); }
+            catch (OutputController.CommandNotSentException error)
+            {
+                lock (_gate) { state.Unsent = inputId; }
+                return await Show(error.Message);
+            }
             catch (Exception error)
             {
                 string message = "Payload outcome uncertain. Check payload and use Safe. " + error.Message;
@@ -514,7 +540,7 @@ namespace NOMAD.MissionPlanner
                 // After an aircraft change, a newer Safe can own this payload. Then this result is only for its caller.
                 if (state.Safe != target) { return definition.Name + ": " + outcome; }
                 state.Safe = null;
-                state.LastActivationBusy = false;
+                state.Unsent = null;
                 state.Active = false;
                 state.Known = enough && current;
                 if (!enough) { SetLock(definition, target, outcome); }
@@ -529,7 +555,7 @@ namespace NOMAD.MissionPlanner
                     }
                 }
             }
-            return await SetStatus(definition.Id, definition.Name + ": " + outcome);
+            return await SetStatus(definition.Id, Named(target, definition.Name + ": " + outcome));
         }
 
         private void SafeStatus(PayloadDefinition definition, State state, OutputController.NativeTarget target, string message)
@@ -541,6 +567,10 @@ namespace NOMAD.MissionPlanner
             }
             ShowStatus(definition.Id);
         }
+
+        // The outcome can come after the operator selected a different aircraft.
+        private static string Named(OutputController.NativeTarget target, string text) =>
+            OutputController.SelectedAircraft == (target.System, target.Component) ? text : "Aircraft " + target.System + ": " + text;
 
         // A page that cannot show the status must not stop the Safe.
         private void ShowStatus(string id)

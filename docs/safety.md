@@ -57,6 +57,7 @@ This is an exception to the rule that Mission Planner sends the commands and own
 NOMAD refuses an activation on a busy link. If the link takes no data for 2 s, NOMAD does not send the activation later.
 A Safe of the payload, a change of the aircraft or link, and the exit stop the writes of an activation.
 If the gimbal or Mission Planner writes to the same output, NOMAD also does not send the activation again. The payload is then locked.
+A servo position without confirmations gets no lock then: NOMAD only ends its confirmation.
 
 | Command | Writes | Confirmation |
 |---|---|---|

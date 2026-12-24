@@ -13,7 +13,7 @@ namespace NOMAD.MissionPlanner
         private readonly Dictionary<string, InputControlState> _states = new Dictionary<string, InputControlState>();
         // Availability survives conflict/neutral resets so absent devices cannot retire other controls.
         private readonly Dictionary<string, bool> _available = new Dictionary<string, bool>();
-        // Since when a movement of each axis waits for a different command (Stopwatch).
+        // Since when the last movement of each axis waits for the link or a different command (Stopwatch).
         private readonly Dictionary<string, long> _waits = new Dictionary<string, long>();
         // The last position that each axis sent. An axis with no entry was not moved off its center, so it sends nothing there.
         private readonly Dictionary<string, double> _positions = new Dictionary<string, double>();
@@ -219,19 +219,18 @@ namespace NOMAD.MissionPlanner
             var owner = PayloadController.Current;
             double position = (state.Value + 1.0) / 2;
             bool moved = _positions.TryGetValue(binding.Id, out var previous);
-            bool same = Math.Abs((moved ? previous : 0.5) - position) < 0.001;
-            if (same && !(moved && owner.LastActivationWasBusy(id))) { _waits.Remove(binding.Id); return; }
-            if (PayloadController.ActivationInProgress || owner.SafeInProgress(id) ||
-                OutputController.CaptureTarget(_config)?.NativeRequestBusy == true)
-            {
-                // A movement that waited too long is too old to move a payload. The axis must go to its center first. The
-                // release of a stick to its center still goes out later, so that the payload does not stay at the old position.
-                if (!_waits.TryGetValue(binding.Id, out long since)) { _waits[binding.Id] = Stopwatch.GetTimestamp(); }
-                else if (state.Direction != 0 && Stopwatch.GetTimestamp() - since > LateActionMs * (Stopwatch.Frequency / 1000.0))
-                { state.RequireNeutral(); _positions.Remove(binding.Id); _waits.Remove(binding.Id); }
-                return;
-            }
-            _waits.Remove(binding.Id);
+            bool same = Math.Abs((moved ? previous : 0.5) - position) < 0.001, unsent = moved && owner.LastActivationUnsent(id, binding.Id);
+            if (same && !unsent) { _waits.Remove(binding.Id); return; }
+            bool held = PayloadController.ActivationInProgress || owner.SafeInProgress(id) ||
+                OutputController.CaptureTarget(_config)?.NativeRequestBusy == true;
+            // A movement that waited too long is too old to move a payload. The axis must go to its center first. The release of
+            // a stick to its center has no limit, so that the payload does not stay at the old position.
+            long now = Stopwatch.GetTimestamp();
+            if (state.Direction == 0) { _waits.Remove(binding.Id); }
+            else if (!_waits.TryGetValue(binding.Id, out long since) || !(held || unsent)) { _waits[binding.Id] = now; }
+            else if (now - since > LateActionMs * (Stopwatch.Frequency / 1000.0))
+            { state.RequireNeutral(); _waits.Remove(binding.Id); return; }
+            if (held) { return; }
             long generation = _generation; int retired = state.Retired;
             // The count at the start of this tick: a Safe of the same sample also stops the axis.
             _safes.TryGetValue(binding.Id, out int safes);

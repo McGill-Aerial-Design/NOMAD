@@ -653,6 +653,16 @@ internal static partial class PayloadTests
             for (int report = 0; report < 100 && !safe.IsCompleted; report++) { Report(connection, relay, 1); }
             Wait(safe);
             Check(safe.Result.Contains("Safe confirmed") && connection.At()[relay, 8] == (relay ? 0 : 1000), "The Safe after an outage: " + safe.Result);
+            // The outage starts after the aircraft told its old value, or answered without the relay.
+            connection.At()[relay, 8] = relay ? 1 : 2000; connection.Send = Lost;
+            if (relay) { connection.At().Present = null; }
+            safe = fixture.Owner.ActAsync("servo", "safe");
+            Thread.Sleep(500);
+            Cut(connection); Thread.Sleep(2600);
+            Check(!safe.IsCompleted, "The Safe ended during an outage: " + fixture.Owner.Status("servo"));
+            connection.At().Present = 0xFFFF; Restore(connection);
+            for (int report = 0; report < 100 && !safe.IsCompleted; report++) { Report(connection, relay, 1); }
+            Wait(safe); Check(safe.Result.Contains("Safe confirmed"), "The Safe after the second outage: " + safe.Result);
         }
     });
 
@@ -702,6 +712,24 @@ internal static partial class PayloadTests
         connection.Send = Accept;
         Check(Act(fixture.Owner, "position", "safe").Contains("Safe confirmed") && fixture.Owner.Unconfirmed("position") == null,
             "The Safe did not unlock the payload");
+        // A position that does not go out does not end the confirmation of the one before. A Safe of the other aircraft tells
+        // nothing about this one.
+        connection.Send = Lost;
+        Act(fixture.Owner, "position", "position", .5);
+        connection.giveComport = true;
+        Check(Act(fixture.Owner, "position", "position", .6).Contains("no activation sent"), "The busy link did not refuse the position");
+        connection.giveComport = false; connection.Send = Accept;
+        connection.sysidcurrent = 12;
+        Check(Act(fixture.Owner, "position", "safe").Contains("Safe confirmed"), "The Safe of the other aircraft");
+        connection.sysidcurrent = 4;
+        Check(SpinWait.SpinUntil(() => fixture.Owner.Unconfirmed("position")?.Contains("use Safe") == true, 10000),
+            "A refused position or the Safe of a different aircraft hid the position without a report");
+        // The result can come after the change of the aircraft, and it then names its own aircraft.
+        Act(fixture.Owner, "position", "safe"); connection.Send = Lost;
+        var safe = fixture.Owner.ActAsync("position", "safe");
+        WaitStatus(fixture.Owner, "position", Sent);
+        connection.sysidcurrent = 12; Wait(safe);
+        Check(safe.Result.StartsWith("Aircraft 4: position: ") && safe.Result.Contains(Changed), "The result of the first aircraft: " + safe.Result);
     }
 
     private static Dictionary<string, MissionPlanner.Joystick.IMyJoystickState> AxisAndButton(float axis, bool button) =>
@@ -719,8 +747,11 @@ internal static partial class PayloadTests
         void Move(float value, bool button) => Poll(service, AxisAndButton(value, button));
         for (int tick = 0; tick < 3; tick++) { Move(0, true); }
         Check(Count(connection, 9, 1100) == 0 && fixture.Owner.UnsentSafe("position"), "Controls that nobody moved sent a Safe: " + Traffic(connection));
-        service.Stop(); Move(.6f, true);
+        service.Stop(); Move(.6f, true); Move(.62f, true);
         Check(Count(connection, 9, 1100) == 0, "Controls that nobody moved sent a Safe after Settings: " + Traffic(connection));
+        // A movement on the same side of the center is also a movement.
+        Move(.9f, true); Wait(fixture.Owner.WaitForPendingAsync(10000)); Move(.9f, true);
+        Check(Count(connection, 9, 1100) == 1, "A movement in a conflict did not send one Safe: " + Traffic(connection));
         Move(0, false); Move(.6f, false);
         Check(Last(connection, 9).Second > 1700, "The axis did not work after the conflict: " + Traffic(connection));
         Move(.6f, true); Wait(fixture.Owner.WaitForPendingAsync(10000));
@@ -749,8 +780,29 @@ internal static partial class PayloadTests
         for (int tick = 0; tick < 3; tick++) { Move(.2f); Thread.Sleep(50); }
         Check(Positions() == 1 && fixture.Owner.Status("position").Contains("The axis does nothing until"),
             "A movement went out a long time after it: " + Traffic(connection) + ", " + fixture.Owner.Status("position"));
-        Move(0); Move(.2f);
-        Check(SpinWait.SpinUntil(() => Positions() == 2, 5000), "The axis did not work after its center: " + Traffic(connection));
+        // The payload is still at the position from before, so the center goes out.
+        Move(0);
+        Check(SpinWait.SpinUntil(() => Positions() == 2 && Last(connection, 9).Second == 1500, 5000), "The center did not go out: " + Traffic(connection));
+        Check(SpinWait.SpinUntil(() => !PayloadController.ActivationInProgress, 5000), "The center did not end");
+        Move(.2f);
+        Check(SpinWait.SpinUntil(() => Positions() == 3, 5000), "The axis did not work after its center: " + Traffic(connection));
+        Check(SpinWait.SpinUntil(() => !PayloadController.ActivationInProgress, 5000), "The position did not end");
+        // The write of the center waits for a stalled link, longer than NOMAD waits for one write.
+        Monitor.Enter(connection.writelock);
+        try
+        {
+            clock.Restart();
+            while (clock.ElapsedMilliseconds < 2600) { Move(0); Thread.Sleep(50); }
+        }
+        finally { Monitor.Exit(connection.writelock); }
+        Check(SpinWait.SpinUntil(() => { Move(0); return Positions() == 4 && Last(connection, 9).Second == 1500; }, 5000),
+            "The center was lost on a stalled link: " + Traffic(connection));
+        // The panel moves the payload while the axis stays at its center. A refused click is not a reason for the axis to move it.
+        Check(SpinWait.SpinUntil(() => !PayloadController.ActivationInProgress, 5000), "The center did not end");
+        Act(fixture.Owner, "position", "position", .3);
+        connection.giveComport = true; Act(fixture.Owner, "position", "position", .4); connection.giveComport = false;
+        for (int tick = 0; tick < 3; tick++) { Move(0); Thread.Sleep(50); }
+        Check(Last(connection, 9).Second == 1300, "A refused click made the axis move the payload: " + Traffic(connection));
         connection.Send = Accept; Wait(safe);
     }
 

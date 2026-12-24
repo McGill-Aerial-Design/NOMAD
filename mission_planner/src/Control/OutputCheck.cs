@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 using System;
+using System.Diagnostics;
 using MissionPlanner;
 
 namespace NOMAD.MissionPlanner
@@ -41,6 +42,10 @@ namespace NOMAD.MissionPlanner
         internal bool Differs { get { lock (_gate) { return _other.HasValue || (_shown && _switchOn == true); } } }
         // The aircraft answers NOMAD, but none of its reports has this relay. Each ArduPilot aircraft reports its servo outputs.
         internal bool NotReported { get { lock (_gate) { return Relay && !_reported && _time.Known; } } }
+        // The aircraft answered a time request of this command in the last time. So the link works.
+        internal bool Answers(int milliseconds)
+        { lock (_gate) { return _answered != 0 && Stopwatch.GetTimestamp() - _answered < milliseconds * (Stopwatch.Frequency / 1000.0); } }
+        private long _answered;
         // An ACK of this command type came. It can be that of a different command.
         internal bool Accepted { get { lock (_gate) { return _accepted; } } }
         internal bool Refused { get { lock (_gate) { return _refused; } } }
@@ -80,7 +85,9 @@ namespace NOMAD.MissionPlanner
             {
                 switch ((MAVLink.MAVLINK_MSG_ID)packet.msgid)
                 {
-                    case MAVLink.MAVLINK_MSG_ID.TIMESYNC: _time.Read(packet.ToStructure<MAVLink.mavlink_timesync_t>()); break;
+                    case MAVLink.MAVLINK_MSG_ID.TIMESYNC:
+                        if (_time.Read(packet.ToStructure<MAVLink.mavlink_timesync_t>())) { _answered = Stopwatch.GetTimestamp(); }
+                        break;
                     case MAVLink.MAVLINK_MSG_ID.COMMAND_ACK: ReadAck(packet.ToStructure<MAVLink.mavlink_command_ack_t>()); break;
                     case MAVLink.MAVLINK_MSG_ID.SYS_STATUS:
                         // No boot time, but the aircraft sent it after its answer to the time request.
