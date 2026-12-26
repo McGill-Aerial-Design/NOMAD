@@ -21,4 +21,5 @@ jobs:
       - run: pixi run lint
       - run: pixi run format-check
       - run: pixi run test-python
+      - run: dotnet build mission_planner/tests/goto/GotoDriver.csproj
       - run: pixi run docs-build

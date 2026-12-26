@@ -754,3 +754,24 @@ def test_owned_group_refuses_another_run(tooling):
         assert child.poll() is None
     finally:
         owned.stop(child, "other-test-run")
+
+
+@pytest.mark.parametrize(
+    ("line", "stall", "expected"),
+    [
+        ('seed 1 forest: {"reached": true, "collisions": 0}', None, True),
+        ('seed 1 forest: {"reached": false, "collisions": 0, "driver": null}', None, False),
+        ('seed 1 forest: {"reached": false, "collisions": 0}', 3.0, True),
+        ('seed 1 forest: {"reached": true, "collisions": 1}', None, False),
+        ("seed 1 forest: reached 1 collisions 0 clearance 0.90", None, True),
+        ("seed 1 forest: reached 0 collisions 0 clearance 0.90", None, False),
+        ("seed 1 forest: reached 0 collisions 0 clearance 0.90", 3.0, True),
+        ("seed 1 forest: reached 0 collisions 2 clearance 0.10", 3.0, False),
+        ("seed 1 forest: no result", 3.0, False),
+        ("seed 1 forest: ERROR no heartbeat", None, False),
+    ],
+)
+def test_planner_sitl_run_passes_only_when_it_arrives(monkeypatch, tooling, line, stall, expected):
+    # The flight helpers need numpy and pymavlink; the verdict needs neither.
+    monkeypatch.setitem(sys.modules, "follow_avoidance_sitl", types.ModuleType("follow_avoidance_sitl"))
+    assert tooling("follow_planner_sitl").passed(line, stall) is expected

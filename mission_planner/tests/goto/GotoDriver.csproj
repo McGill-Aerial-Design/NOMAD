@@ -23,6 +23,7 @@
     <Compile Include="../../src/Config/VideoInputProfile.cs" />
     <Compile Include="../../src/Config/ServoGimbalAxis.cs" />
     <Compile Include="../../src/Control/GimbalCommand.cs" />
+    <Compile Include="../../src/Media/FisheyeLens.cs" />
     <Compile Include="../../src/Media/VideoCaptureDevice.cs" />
     <Compile Include="../../src/Media/VideoStreamAddress.cs" />
   </ItemGroup>
