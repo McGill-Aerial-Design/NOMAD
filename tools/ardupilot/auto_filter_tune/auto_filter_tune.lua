@@ -140,6 +140,7 @@ local AHRS_PITCH = ahrs.get_pitch_rad or ahrs.get_pitch
 local STEADY_RAD = 0.6      -- low-passed roll/pitch rate gate for a "steady" sample
 local STOP_FRACTION = 0.1   -- motor at <10% of the others' mean RPM counts as stopped
 local STOP_MS = 300
+local MAX_HZ = 495          -- highest notch and FFT frequency that ArduPilot documents
 
 -- STATUSTEXT carries 50 characters: wrap at spaces, continuation lines start with "AFT+".
 -- Lines are queued and sent one per 100 ms: an end-of-flight burst would overflow the GCS text queue.
@@ -596,7 +597,7 @@ local function recommend(s)
         put("FFT_OPTIONS", bits(param:get("FFT_OPTIONS")) | 1)  -- window after the low-pass
         if s.fft_hz and s.thr and s.thr > 0 then
             -- full-throttle fundamental ~ hover * sqrt(1/thrust), plus 10% margin
-            put("FFT_MAXHZ", math.min(math.floor(limit_hz), math.ceil(1.1 * s.fft_hz / math.sqrt(s.thr))))
+            put("FFT_MAXHZ", math.min(MAX_HZ, math.floor(limit_hz), math.ceil(1.1 * s.fft_hz / math.sqrt(s.thr))))
         end
         resonance = nil  -- one FFT cannot track motors and a frame resonance at once
     else
@@ -650,7 +651,7 @@ local function recommend(s)
     if resonance and param:get("INS_HNTC2_ENABLE") and used + imus <= budget then
         local low = math.floor(0.8 * resonance)
         put("FFT_MINHZ", low)
-        put("FFT_MAXHZ", math.ceil(1.25 * resonance))
+        put("FFT_MAXHZ", math.min(MAX_HZ, math.ceil(1.25 * resonance)))
         put("FFT_OPTIONS", bits(param:get("FFT_OPTIONS")) | 1)
         put("INS_HNTC2_ENABLE", 1)
         put("INS_HNTC2_MODE", 4)
@@ -670,7 +671,7 @@ local function valid_value(name, value)
     if not finite(value) then
         return false
     end
-    if name:match("_FREQ$") or name:match("HZ$") then return value >= 10 and value <= 495 end
+    if name:match("_FREQ$") or name:match("HZ$") then return value >= 10 and value <= MAX_HZ end
     if name == "INS_GYRO_FILTER" then return value >= 10 and value <= 300 end
     if name:match("_BW$") then return value >= 5 and value <= 250 end
     if name:match("_REF$") or name:match("_FM_RAT$") then return value > 0 and value <= 1 end

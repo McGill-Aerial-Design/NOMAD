@@ -295,6 +295,15 @@ def frame_resonance(sitl):
     assert "HNTC2_MODE=4" in step, f"expected FFT-driven second bank: {step}"
 
 
+def high_resonance(sitl):
+    """1.25 x a resonance near 400 Hz is above ArduPilot's FFT_MAXHZ range: the script must not refuse its own plan."""
+    sitl.fly_hover(60)
+    step = sitl.wait_text("notch step")
+    assert sitl.saw("separate resonance"), "410 Hz tone not classified as resonance"
+    assert "FFT_MAXHZ=495" in step, f"FFT_MAXHZ must stop at the documented limit: {step}"
+    assert sitl.get("INS_HNTC2_ENABLE") == 1, "the script refused its own plan"
+
+
 def motor_imbalance(sitl):
     sitl.fly_hover()
     hit = sitl.wait_text("REFUSED")
@@ -346,6 +355,16 @@ SCENARIOS = {
     "frame_resonance": (
         frame_resonance,
         {"FFT_ENABLE": 1, "SIM_VIB_FREQ_X": 120, "SIM_VIB_FREQ_Y": 120, "SIM_VIB_MOT_MULT": 0.2},
+    ),
+    "high_resonance": (
+        high_resonance,
+        {
+            "FFT_ENABLE": 1,
+            "SIM_VIB_FREQ_X": 410,
+            "SIM_VIB_FREQ_Y": 410,
+            "SIM_VIB_MOT_MAX": 160,
+            "SIM_VIB_MOT_MULT": 0.2,
+        },
     ),
     "motor_imbalance": (motor_imbalance, {"SIM_ENGINE_FAIL": 1, "SIM_ENGINE_MUL": 0.8}),
     "verify_fail_restores": (verify_fail_restores, {}),
