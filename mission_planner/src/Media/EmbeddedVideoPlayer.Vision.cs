@@ -550,7 +550,7 @@ namespace NOMAD.MissionPlanner
             { RetireTarget("Selection expired; select the current image again"); }
             if (SelectedRegion.HasValue && RegionReady && _latestTrackingSample?.Fresh != true)
             { EndWithoutResult(); }
-            string error = _session.AnalysisError, slow = _session.SlowDetection;
+            string error = _session.AnalysisError, slow = _session.SlowDetection ?? SlowDepthOverlay;
             // The fly follow selection hint shows for 3 s at most, and never after fly follow stops.
             if (_trackingFeedback == FlyFollowSelectionHint && (_flightFollow?.Active != true ||
                 Stopwatch.GetTimestamp() > _flyFollowHintUntil)) { _trackingFeedback = null; }
