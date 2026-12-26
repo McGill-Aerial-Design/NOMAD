@@ -101,7 +101,7 @@ namespace NOMAD.MissionPlanner
         }
 
         // Adds the obstacle hits of one scan taken from camera; nowSeconds is the frame's capture time. Returns false
-        // when it was skipped.
+        // when it was skipped: there is no HOME, so the cells have no frame.
         internal bool Integrate(GroundCameraEstimate camera, DepthObstacleScan scan, double nowSeconds)
         {
             _fresh.Clear();
@@ -117,7 +117,6 @@ namespace NOMAD.MissionPlanner
             bool turning = GeoMath.Finite(_lastHeading) && elapsed > 0 && elapsed < 1 &&
                 Math.Abs(GeoMath.Wrap(heading - _lastHeading)) / elapsed > ClearTurnDegreesPerSecond;
             _lastHeading = heading; _lastSeconds = nowSeconds;
-            if (Math.Abs(east) > 900 || Math.Abs(north) > 900) { return false; }
             if (turning) { TurningScans++; }
             if (_cells.Count + scan.Hits.Length > MaximumCells) { MakeRoom(east, north, nowSeconds, scan.Hits.Length); }
             int number = ++Scans;
@@ -364,7 +363,9 @@ namespace NOMAD.MissionPlanner
             return text.ToString();
         }
 
-        // 1 m cells, +/-1 km: 32 bits per axis.
+        // 1 m cells, 32 bits per axis: +/-2 billion cells, more than the way round the Earth. So HOME can be at any
+        // distance. The flat-earth frame is scaled at HOME: 10 km north of it, distances near the aircraft are 0.2 %
+        // off (at 45 degrees of latitude), 5 cm over 30 m.
         private static long Key(double east, double north) =>
             Pack((long)Math.Floor(east / CellMeters), (long)Math.Floor(north / CellMeters));
 

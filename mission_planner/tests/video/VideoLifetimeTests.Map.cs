@@ -136,6 +136,37 @@ internal static partial class VideoLifetimeTests
         Console.WriteLine("  Obstacle memory: " + milliseconds.ToString("F1") + " ms per 768-cell scan");
         Check(milliseconds < 15, "Obstacle integration took " + milliseconds.ToString("F1") + " ms per scan");
         ObstacleMemoryScanRate(epoch);
+        ObstacleMemoryFarFromHome(epoch);
+    }
+
+    // The memory works at any distance from HOME that an aircraft can fly: a pole is confirmed at its place, reaches
+    // ArduPilot and the map, and goes when the camera sees through its cell, the same as at HOME.
+    private static void ObstacleMemoryFarFromHome(object epoch)
+    {
+        // Metres north and east of HOME: just past the old 900 m limit, and far in each direction.
+        foreach (var place in new[] { new[] { 901.0, 0 }, new[] { 0, -901.0 }, new[] { -5000.0, 5000 },
+            new[] { 30000.0, -30000 } })
+        {
+            const double MetersPerDegree = 6378137 * Math.PI / 180;
+            var camera = new GroundCameraEstimate(epoch, MapHomeLatitude + place[0] / MetersPerDegree, MapHomeLongitude +
+                place[1] / (MetersPerDegree * Math.Cos(MapHomeLatitude * Math.PI / 180)), 110, 100, -10, 0, 0, 1, "test", 0,
+                MapHomeLatitude, MapHomeLongitude);
+            var map = new ObstacleMemory();
+            string where = " with the aircraft " + place[0] + " m north and " + place[1] + " m east of HOME";
+            for (int scan = 0; scan < 3; scan++)
+            { Check(map.Integrate(camera, PointScan(PoleScene()), scan * .2), "A scan was refused" + where); }
+            var cells = map.Obstacles(.4);
+            Check(cells.Count >= 1 && cells.All(cell => Math.Abs(cell[0] - place[1] - .2) < .01 &&
+                Math.Abs(cell[1] - place[0] - 20.2) < .01), "The pole was not confirmed at its place" + where);
+            var near = map.Near(place[1], place[0], 10, 40, 3, .4);
+            Check(near.Count >= 1 && near.All(point => Math.Abs(point[0] - 20.2) < .01 && Math.Abs(point[1] - .2) < .01),
+                "The pole did not reach the avoidance points" + where);
+            // The pole is gone: the rays that pass its place end on a wall behind it.
+            var wall = new List<double[]>();
+            for (double down = -3; down <= 2; down += .5) { wall.Add(new[] { 35.2, .3, down }); }
+            for (int scan = 3; scan < 7; scan++) { map.Integrate(camera, PointScan(wall), scan * .2); }
+            Check(map.Mapped(1.2).All(cell => cell[1] - place[0] > 30), "The pole stayed after it was gone" + where);
+        }
     }
 
     // The aircraft passes a trunk 2.1 m away. The view (90 degrees) turns from it and sees the free part of its 1 m

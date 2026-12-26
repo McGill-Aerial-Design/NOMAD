@@ -1051,6 +1051,7 @@ The obstacle memory holds what ArduPilot gets:
   Then it removes the tenth of the cells farthest from the aircraft, so a new near obstacle always gets a cell.
 - Scans taken while the view turns faster than 15°/s add hits, so the camera is not blind in a turn.
   They do not remove cells: a small pose error moves far points, and a misplaced ray must not erase an obstacle.
+- The memory works at any distance from HOME.
 - A new HOME, autopilot reboot or connection starts a new memory.
 
 ArduPilot marks proximity unhealthy when no data comes for 0.5 s, and one depth frame can take longer.
