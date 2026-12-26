@@ -32,6 +32,7 @@ namespace NOMAD.MissionPlanner
         private long _generation;
         private VideoState _state;
         private string _error, _streamFault;
+        private bool _canReconnect;
         private readonly NOMADConfig _trackingAircraft;
         private VideoInputProfile _trackingProfile;
 
@@ -53,6 +54,8 @@ namespace NOMAD.MissionPlanner
 
         public VideoState State { get { lock (_gate) { return _state; } } }
         public string Error { get { lock (_gate) { return _error; } } }
+        // After the video ended by itself: false if the operator must do something first.
+        internal bool CanReconnect { get { lock (_gate) { return _canReconnect; } } }
         // The error that ended the camera, from the error until the next stream. The state stays Streaming while the
         // camera closes, and the last pictures can still be fresh: do not take a new target from them.
         internal string StreamFault { get { lock (_gate) { return _streamFault; } } }
@@ -146,7 +149,7 @@ namespace NOMAD.MissionPlanner
                 _cancellation = new CancellationTokenSource();
                 var token = _cancellation.Token;
                 var generation = ++_generation;
-                _error = null; _trackerError = null; _targetFault = null; ClearWorkerError();
+                _error = null; _canReconnect = true; _trackerError = null; _targetFault = null; ClearWorkerError();
                 _state = VideoState.Starting;
                 _worker = Task.Factory.StartNew(() => Run(pipeline, shareKey, generation, token), CancellationToken.None,
                     TaskCreationOptions.LongRunning, TaskScheduler.Default);
@@ -196,6 +199,8 @@ namespace NOMAD.MissionPlanner
                     {
                         _error = !IsWorkerFailure(error) ? error.Message :
                             "Media worker stopped (" + MediaWorkerHost.LastFailure + "). Start the video again.";
+                        _canReconnect = !IsWorkerFailure(error) &&
+                            MediaWire.OperatorError(error.Message) == MediaWire.OperationUnavailable;
                         EndTarget(_error);
                     }
                 }

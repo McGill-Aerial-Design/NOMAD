@@ -10,7 +10,10 @@ input and Save. A Save starts the Dashboard video again, and the HUD video if it
 video on the Video page. Click **Play** there. Choose the active
 input in Dashboard or Video; that selection is saved for the aircraft and updates
 HUD and both views. A stopped HUD or Video page stays stopped. The Dashboard always plays the selected input.
-After an error it shows the text; click the picture to play again. When the camera sends no frames, the Dashboard
+If a video that played ends by itself, for example after a loss of the link, it says "Video lost, trying again" and
+starts again after 1, 2, 5 and then each 10 seconds, until you click **Stop**. Tracking and fly follow stay off:
+select the target again. If the first start fails, or the worker or the lens setting causes the end, it shows the
+error; click the picture to play again. When the camera sends no frames, the Dashboard
 shows "Video stale; waiting for frames" on the last picture. Removing the final input leaves
 video unconfigured. Profiles use `VideoInputs` and `SelectedVideoInputName`.
 

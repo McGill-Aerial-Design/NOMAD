@@ -22,7 +22,10 @@ namespace NOMAD.MissionPlanner
         private VideoFrame _displayedVideoFrame;
         private volatile bool _disposed;
         private volatile bool _startRequested;
+        private bool _lost; // The video ended and gave no picture after that.
         private long _playbackRevision;
+        private string _pipeline, _shareKey;
+        private readonly VideoReconnect _reconnect = new VideoReconnect();
 
         internal HudVideoPlayer(Control hud, Action<Bitmap> setFrame, Func<Image> getFrame,
             Func<IVideoPipeline> createPipeline)
@@ -44,22 +47,25 @@ namespace NOMAD.MissionPlanner
         public void Start(string pipeline, string shareKey = null)
         {
             if (_disposed) { return; }
-            _startRequested = true;
-            long revision = Interlocked.Increment(ref _playbackRevision);
-            _ = Guard.TryAsync(FailureName, () => StartWhenReadyAsync(pipeline, shareKey, revision), (name, error) =>
+            _startRequested = true; _pipeline = pipeline; _shareKey = shareKey; _reconnect.Reset(); _lost = false;
+            StartAfter(TimeSpan.Zero, Interlocked.Increment(ref _playbackRevision));
+        }
+
+        private void StartAfter(TimeSpan wait, long revision) =>
+            _ = Guard.TryAsync(FailureName, () => StartWhenReadyAsync(wait, revision), (name, error) =>
             {
                 // A start that a stop or a new input replaced needs no report.
                 if (!_disposed && revision == Volatile.Read(ref _playbackRevision)) { Fail(name, error); }
             });
-        }
 
-        private async Task StartWhenReadyAsync(string pipeline, string shareKey, long revision)
+        private async Task StartWhenReadyAsync(TimeSpan wait, long revision)
         {
+            if (wait > TimeSpan.Zero) { await Task.Delay(wait); }
             if (_session.State == VideoState.Stopping ||
                 (_session.State == VideoState.Stopped && !_session.Completion.IsCompleted))
             { await _session.Completion; }
             if (_disposed || !_startRequested || revision != Volatile.Read(ref _playbackRevision)) { return; }
-            if (_session.Start(pipeline, shareKey)) { _timer.Start(); }
+            if (_session.Start(_pipeline, _shareKey)) { _timer.Start(); }
         }
 
         // A camera can fail again each few seconds, so this uses the limit for repeated failures.
@@ -104,11 +110,19 @@ namespace NOMAD.MissionPlanner
                 _display = frame.Image;
                 _setFrame(frame.Image);
                 old?.Dispose();
+                _reconnect.OnPicture(); _lost = false;
             }
             if (_displayedVideoFrame?.Fresh == false) { ClearDisplay(); }
             // The timer does not run after a stop by the operator, so the camera ended this video.
-            if (_session.State == VideoState.Stopped)
-            { throw new InvalidOperationException(_session.Error ?? "The video stream ended."); }
+            if (_session.State != VideoState.Stopped) { return; }
+            var wait = _reconnect.NextWait(_session);
+            if (wait == null) { throw new InvalidOperationException(_session.Error ?? "The video stream ended."); }
+            _timer.Stop();
+            ClearDisplay();
+            // The HUD has no status line. One notification for each loss, not for each start that fails.
+            if (!_lost) { Guard.Notify(FailureName, new InvalidOperationException(VideoReconnect.Lost + ".")); }
+            _lost = true;
+            StartAfter(wait.Value, Volatile.Read(ref _playbackRevision));
         }
 
         private void OnHudDisposed(object sender, EventArgs e) => Dispose();

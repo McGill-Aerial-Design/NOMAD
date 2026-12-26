@@ -97,6 +97,7 @@ namespace NOMAD.MissionPlanner
                 _displayFrame = frame.Image;
                 ShowPixels(frame.Image);
                 old?.Dispose();
+                _reconnect.OnPicture();
                 // A snapshot result stays readable for 3 s before the stream size replaces it.
                 if (Stopwatch.GetTimestamp() >= _savedStatusUntil)
                 {
@@ -120,11 +121,20 @@ namespace NOMAD.MissionPlanner
             _surface.InvalidateVisual();
             if (_session.State == VideoState.Stopped)
             {
-                _playbackRequested = false; ShowPlaybackButton();
-                RetireTracking("Video ended; select again after restarting");
+                var wait = _playbackRequested ? _reconnect.NextWait(_session) : null;
+                _playbackRequested = wait != null; ShowPlaybackButton();
+                RetireTracking(wait == null ? "Video ended; select again after restarting"
+                    : "Video lost; select again when it is back");
                 ClearGeo("Geo snapshots cleared: the video stopped.");
                 ClearVideoDisplayAndDisposeBuffers();
                 StopFrameUpdates("the video ended");
+                if (wait != null)
+                {
+                    _lblStatus.Text = VideoReconnect.Lost;
+                    _lblStatus.Foreground = WpfTheme.Warning;
+                    _ = ReconnectAsync(wait.Value);
+                    return;
+                }
                 _lblStatus.Text = _session.Error == null ? "Stopped" : $"Error: {_session.Error}";
                 _lblStatus.Foreground = _session.Error == null ? WpfTheme.SecondaryText : WpfTheme.Error;
             }
