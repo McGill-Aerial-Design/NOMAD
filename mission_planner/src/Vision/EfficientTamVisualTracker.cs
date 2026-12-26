@@ -27,7 +27,7 @@ namespace NOMAD.MissionPlanner
         // Reused 3.15 MB crop buffer: this tracker belongs to one worker Resource and runs under MediaServer.GpuGate.
         private readonly float[] _cropImage = new float[3 * EfficientTamCore.Side * EfficientTamCore.Side];
         private Size _imageSize;
-        private int _side, _left, _top, _missed, _confirmations;
+        private int _side, _selectionSide, _left, _top, _missed, _confirmations;
         private bool _initialized, _recovering, _disposed;
         private RectangleF _last;
         private double _lastArea;
@@ -52,7 +52,7 @@ namespace NOMAD.MissionPlanner
             _imageSize = frame.Size;
             // Object-relative crop: about four selection diameters, never larger than the short image side.
             int shortSide = Math.Min(frame.Width, frame.Height);
-            _side = Math.Min(shortSide, Math.Max(Math.Min(256, shortSide),
+            _selectionSide = _side = Math.Min(shortSide, Math.Max(Math.Min(256, shortSide),
                 (int)Math.Ceiling(4 * Math.Sqrt(bounds.Width * bounds.Height))));
             Centre(bounds.X + bounds.Width / 2, bounds.Y + bounds.Height / 2);
             float scale = EfficientTamCore.Side / (float)_side;
@@ -63,7 +63,7 @@ namespace NOMAD.MissionPlanner
             { throw new SelectionRefusedException("Cannot separate the selected object; drag a tighter outline around it."); }
             _core.Commit(prediction);
             _last = found; _lastArea = area; _missed = 0; _confirmations = 0; _recovering = false;
-            Centre(found.X + found.Width / 2, found.Y + found.Height / 2);
+            Follow(found);
             _initialized = true;
         }
 
@@ -99,13 +99,13 @@ namespace NOMAD.MissionPlanner
             {
                 // Follow the candidate without learning it or steering until confirmation completes.
                 _last = found; _lastArea = area; _missed = 0;
-                Centre(found.X + found.Width / 2, found.Y + found.Height / 2);
+                Follow(found);
                 return Result(VisualTrackingState.Searching, "Confirming object (" + _confirmations + "/3)");
             }
             _core.Commit(prediction);
             _recovering = false; _confirmations = 0; _missed = 0;
             _last = found; _lastArea = area;
-            Centre(found.X + found.Width / 2, found.Y + found.Height / 2);
+            Follow(found);
             var aim = new PointF(found.X + found.Width / 2, found.Y + found.Height / 2);
             LastDiagnostic += "; admitted; commit ms=" + _core.StageMilliseconds[3].ToString("F0");
             return new VisualTrackingResult(VisualTrackingState.Verified, "Object video memory verified", found, aim);
@@ -149,6 +149,18 @@ namespace NOMAD.MissionPlanner
             area = count * scale * scale;
             return true;
         }
+
+        // The next crop: on the target, and at least two target lengths wide. A crop that the target outgrows cuts the
+        // mask, and then the aim is not the middle of the target.
+        private void Follow(RectangleF target)
+        {
+            _side = CropSide(_selectionSide, _imageSize, target);
+            Centre(target.X + target.Width / 2, target.Y + target.Height / 2);
+        }
+
+        internal static int CropSide(int selectionSide, Size image, RectangleF target) =>
+            Math.Max(selectionSide, Math.Min(Math.Min(image.Width, image.Height),
+                (int)Math.Ceiling(2 * Math.Max(target.Width, target.Height))));
 
         private void Centre(float x, float y)
         {

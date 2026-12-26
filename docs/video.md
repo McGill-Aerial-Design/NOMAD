@@ -253,6 +253,9 @@ Without a pose, with a wrong pose, or without background texture, the search doe
 There is no pose while the gimbal can still move to a commanded angle.
 The GPU Object tracker does not use the camera turn.
 
+The GPU Object tracker looks at a square part of the picture around the target. This part grows with the target, up to
+the short side of the picture. A target larger than the short side gives a box and an aim point of only its visible part.
+
 **Settings -> Video -> Object tracker** selects GPU Object tracking for that input;
 restart the video view for the setting to take effect. The tested model/runtime and
 licenses are embedded, hash-verified and extracted to the plugin's vision cache.
