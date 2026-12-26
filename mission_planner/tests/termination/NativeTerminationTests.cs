@@ -1013,10 +1013,10 @@ internal static partial class NativeTerminationTests
             Require(CopterSettings.All(peer.Asked.Contains) && !peer.Asked.Contains("AHRS_OPTIONS"),
                 "An old setting of Mission Planner made a plane of a copter, or it was not read: " + string.Join(",", peer.Asked));
         }
-        // Half of all requests and half of all answers are lost.
+        // Half of all requests and half of all answers are lost, the same ones in each run.
         foreach (int seed in new[] { 1, 2 })
         {
-            using var peer = new Peer(initial => { initial.ModeCount = 10; initial.Loss = new Random(seed); }, waitForDiscovery: false);
+            using var peer = new Peer(initial => { initial.ModeCount = 10; initial.Loss = seed; }, waitForDiscovery: false);
             var clock = Stopwatch.StartNew();
             peer.WaitFor(() => peer.CanRequest, 120000, "Termination did not get ready with 50 % loss: ");
             long ready = clock.ElapsedMilliseconds;
@@ -1326,9 +1326,23 @@ internal static partial class NativeTerminationTests
         internal readonly HashSet<string> Silent = new HashSet<string>(), LoseOnce = new HashSet<string>();
         // The list of Mission Planner before the controller starts.
         internal readonly Dictionary<string, float> Listed = new Dictionary<string, float>();
-        // Loses half of the requests and half of the answers.
-        internal Random Loss;
-        private bool Lost { get { lock (_sendGate) { return Loss != null && Loss.Next(2) == 0; } } }
+        // Loses half of the requests and half of the answers. This is the seed, or null for no loss. Each different packet has its
+        // own sequence of losses. One sequence for all gave other losses in each run, because the order depends on the time.
+        internal int? Loss;
+        private readonly Dictionary<uint, Random> _losses = new Dictionary<uint, Random>();
+        private bool Lost(uint id, object payload)
+        {
+            if (Loss == null) { return false; }
+            uint key = 2166136261;
+            foreach (byte part in BitConverter.GetBytes(Loss.Value).Concat(BitConverter.GetBytes(id))
+                .Concat(MavlinkUtil.StructureToByteArray(payload)))
+            { key = unchecked((key ^ part) * 16777619); }
+            lock (_losses)
+            {
+                if (!_losses.TryGetValue(key, out var losses)) { _losses[key] = losses = new Random((int)(key & int.MaxValue)); }
+                return losses.Next(2) == 0;
+            }
+        }
         // Only a QuadPlane has the Q_ limit, and it does not have the limit of a copter.
         internal bool QuadPlane;
         // The station that the ACK of a mode request names. Zero: none.
@@ -1561,7 +1575,7 @@ internal static partial class NativeTerminationTests
                 try
                 {
                     var packet = parser.ReadPacket(_server.GetStream());
-                    if (packet == null || Lost) { continue; }
+                    if (packet == null || Lost(packet.msgid, packet.data)) { continue; }
                     if (packet.msgid == (uint)MAVLink.MAVLINK_MSG_ID.PARAM_REQUEST_READ)
                     {
                         Interlocked.Increment(ref ParameterReads);
@@ -1721,7 +1735,7 @@ internal static partial class NativeTerminationTests
 
         private void Send(MAVLink.MAVLINK_MSG_ID id, object payload, byte system = 0)
         {
-            if (id != MAVLink.MAVLINK_MSG_ID.HEARTBEAT && Lost) { return; }
+            if (id != MAVLink.MAVLINK_MSG_ID.HEARTBEAT && Lost((uint)id, payload)) { return; }
             lock (_sendGate)
             {
                 byte[] bytes = _encoder.GenerateMAVLinkPacket20(id, payload, false, system == 0 ? System : system, 42, -1);
