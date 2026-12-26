@@ -61,7 +61,7 @@ These follow the ArduPilot ESC-notch documentation and Chris Rosser's filter tun
   hover peak adds its harmonic. Harmonics above 0.45 × the gyro rate at hover are dropped, and the prune stage
   removes harmonics that carry no noise.
 - **Frame resonance** (FFT peak below the motor fundamental or above its 4th harmonic, with RPM tracking on
-  bank 1): bank 2 is FFT-driven (`MODE=4`, one harmonic, `OPTS=0`). The FFT is bracketed at 0.8–1.25 × the peak
+  bank 1): bank 2 is FFT-driven (`MODE=4`, one harmonic, `OPTS=0`). The FFT is bracketed at 0.8–1.25 × the peak (495 Hz at most)
   and windowed after the filters. `FFT_FREQ_HOVER` averages the roll and pitch peaks by energy, so a peak between
   two motor harmonics is usually the two axes peaking on different harmonics: both harmonics are notched instead.
 - **CPU:** the filter count is sources × harmonics × multiplicity × notched IMUs, and it must stay within
@@ -144,6 +144,7 @@ python3 tools/ardupilot/auto_filter_tune/sitl_test.py --ardupilot ~/ardupilot
 | `manual_mode_waits` | `AFT_AUTO=0`: proposal only, filters unchanged |
 | `esc_fft_harmonic` | FFT peak matched to the motor harmonics (SITL's equal harmonics can put it between two), no second bank |
 | `frame_resonance` | 120 Hz tone: FFT-driven second bank proposed |
+| `high_resonance` | 410 Hz tone: the plan keeps `FFT_MAXHZ` at 495 or less and is applied |
 | `motor_imbalance` | Motor 1 at 80 % PWM: refused, filters unchanged |
 | `verify_fail_restores` | 45 Hz resonance added before verification: notch step fails, backup restored |
 | `no_esc_uses_fft` | No ESC telemetry: FFT-driven notch |
