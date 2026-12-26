@@ -26,6 +26,8 @@ class RtpRelay:
             "forwarded": 0,
             "dropped_before_client": 0,
             "dropped_backpressure": 0,
+            "dropped_malformed": 0,
+            "rejected_viewers": 0,
             "error": None,
         }
         try:
@@ -58,29 +60,34 @@ class RtpRelay:
                         data = None
                     except ConnectionError:
                         data = b""
-                    if data:
-                        raise ValueError("Unexpected data from RTP relay viewer")
-                    if data == b"":
+                    if data:  # Not a video viewer: those only read.
+                        self.stats["rejected_viewers"] += 1
+                    if data is not None:
                         self.close_client()
                 if self.server in ready:
-                    client, _ = self.server.accept()
-                    if self.client is not None:
-                        client.close()
-                        raise ValueError("Unexpected second RTP relay client")
-                    self.client = client
-                    client.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-                    client.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 1 << 20)
-                    client.setblocking(False)
+                    self.accept()
                 if current in writable and current is self.client:
                     self.flush()
                 if self.udp in ready:
                     self.receive()
                     self.flush()
-        except (OSError, ValueError) as error:
+        except OSError as error:
             if not self.stopping.is_set():
                 self.stats["error"] = str(error)
         finally:
             self.close_client()
+
+    def accept(self):
+        client, _ = self.server.accept()
+        if self.client is not None:
+            # The relay has one queue. The first viewer keeps its video.
+            self.stats["rejected_viewers"] += 1
+            client.close()
+            return
+        self.client = client
+        client.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        client.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 1 << 20)
+        client.setblocking(False)
 
     def receive(self):
         # Empty the socket in one wake: a keyframe burst overflows the kernel buffer if each packet waits for select.
@@ -90,7 +97,8 @@ class RtpRelay:
             except BlockingIOError:
                 return
             if len(data) < 12 or data[0] >> 6 != 2 or data[1] & 127 != 96:
-                raise ValueError("Unexpected RTP packet format")
+                self.stats["dropped_malformed"] += 1
+                continue
             self.stats["received"] += 1
             if self.client is None:
                 self.stats["dropped_before_client"] += 1
