@@ -80,7 +80,8 @@ namespace NOMAD.MissionPlanner
                     VerticalContentAlignment = System.Windows.VerticalAlignment.Top,
             };
             SetName(_differences, "Differences"); root.Children.Add(_differences);
-            root.PreviewKeyDown += (sender, args) =>
+            // Not the preview event: an open list or a table cell in edit gets Escape first.
+            root.KeyDown += (sender, args) =>
                 { if (args.Key == System.Windows.Input.Key.Escape) { Close(); args.Handled = true; } };
             Controls.Add(WpfUi.Host(root));
             // One confirmation is for one aircraft, and the parameters are from one aircraft.

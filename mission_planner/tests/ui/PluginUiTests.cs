@@ -116,6 +116,7 @@ internal static partial class PluginUiTests
         TerminationInstructionFits();
         InputEditorInterpretation(directory);
         InputEditorFault(directory);
+        InputEditorEscape(directory);
         using (var form = new InactiveRenderForm { ClientSize = new Size(300, 120), StartPosition = FormStartPosition.Manual,
             Location = new Point(-2000, -2000), ShowInTaskbar = false })
         using (var controller = new TerminationController(new NOMADConfig()))
@@ -444,10 +445,36 @@ internal static partial class PluginUiTests
                 .RaiseEvent(new System.Windows.RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
             Check(Log.Flush(30000), "The log of the editor did not finish.");
             string logged = File.ReadAllText(log);
-            Check(parts.OfType<System.Windows.Controls.TextBlock>().Any(item => item.Text == "Enter a deadzone from 0 to 0.5.") &&
+            Check(parts.OfType<System.Windows.Controls.TextBlock>().Any(item => item.Text == "Enter a deadzone from 0 to 0.5. " +
+                    WpfNumberBox.DecimalHint(System.Globalization.CultureInfo.CurrentCulture)) &&
                 !logged.Contains("ERROR"), "A wrong deadzone is not in the editor, or it is an error in the log: " + logged);
         }
         finally { Log.Flush(5000); logPath.SetValue(null, previous); }
+    }
+
+    // Escape closes an open list and keeps the editor with its changes. The next Escape closes the editor.
+    private static void InputEditorEscape(string directory)
+    {
+        using var editor = new InputBindingEditorForm(new NOMADConfig(), -1)
+        { ShowInTaskbar = false, StartPosition = FormStartPosition.Manual, Location = new Point(-20000, -20000) };
+        editor.Show(); Application.DoEvents();
+        var source = (System.Windows.Controls.ComboBox)typeof(InputBindingEditorForm).GetField("_source", Hidden).GetValue(editor);
+        void Escape()
+        {
+            var key = new System.Windows.Input.KeyEventArgs(System.Windows.Input.Keyboard.PrimaryDevice,
+                System.Windows.PresentationSource.FromVisual(source), 0, System.Windows.Input.Key.Escape)
+            { RoutedEvent = System.Windows.Input.Keyboard.PreviewKeyDownEvent };
+            source.RaiseEvent(key);
+            if (key.Handled) { return; }
+            key.RoutedEvent = System.Windows.Input.Keyboard.KeyDownEvent; source.RaiseEvent(key);
+        }
+        source.IsDropDownOpen = true;
+        Check(source.IsDropDownOpen, "The list did not open.");
+        Escape();
+        Check(!source.IsDropDownOpen && editor.Visible, "Escape for an open list: list open " + source.IsDropDownOpen +
+            ", editor open " + editor.Visible);
+        Escape();
+        Check(!editor.Visible && editor.DialogResult == DialogResult.Cancel, "Escape did not close the editor.");
     }
 
     private static void InputEditorInterpretation(string directory)

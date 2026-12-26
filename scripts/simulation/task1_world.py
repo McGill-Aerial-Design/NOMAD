@@ -478,7 +478,7 @@ def main():
     parser.add_argument("--seconds", type=int, default=120)
     args = parser.parse_args()
     if not 10 <= args.seconds <= 600:
-        raise ValueError("Preview must be bounded to 10â€“600 seconds")
+        raise ValueError("Preview must be 10 to 600 seconds")
     repo = Path(__file__).resolve().parents[2]
     site = json.loads(Path(__file__).with_name("task1-site.json").read_text())
     inputs = repo / "local/simulation/task1/inputs"

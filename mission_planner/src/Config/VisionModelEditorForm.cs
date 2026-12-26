@@ -85,7 +85,8 @@ namespace NOMAD.MissionPlanner
             _save.IsDefault = true; cancel.IsCancel = true;
             actions.Children.Add(_test); actions.Children.Add(_save); actions.Children.Add(cancel);
             Wpf.DockPanel.SetDock(actions, Wpf.Dock.Bottom); root.Children.Add(actions); root.Children.Add(scroll);
-            root.PreviewKeyDown += (sender, args) => { if (args.Key == System.Windows.Input.Key.Escape)
+            // Not the preview event: an open list or a table cell in edit gets Escape first.
+            root.KeyDown += (sender, args) => { if (args.Key == System.Windows.Input.Key.Escape)
                 { Close(); args.Handled = true; } };
             Controls.Add(WpfUi.Host(root));
         }
@@ -134,7 +135,7 @@ namespace NOMAD.MissionPlanner
                 try { ImportLabels(dialog.FileName); }
                 catch (Exception error) when (error is IOException || error is UnauthorizedAccessException ||
                     error is FormatException || error is ArgumentException)
-                { MessageBox.Show(this, "Choose a text file up to 64 KiB with 1–256 labels, one per line " +
+                { MessageBox.Show(this, error.Message + "\n\nChoose a text file up to 64 KiB with 1–256 labels, one per line " +
                     "and up to 80 characters each.", "Review class labels", MessageBoxButtons.OK, MessageBoxIcon.Warning); }
             }
         }
@@ -148,11 +149,19 @@ namespace NOMAD.MissionPlanner
                 if (stream.Length > 65536) { throw new FormatException("Class label file exceeds 64 KiB."); }
                 var lines = new System.Collections.Generic.List<string>();
                 string line;
+                // Empty lines at the end are normal. One before a label is refused: the position of a label is its
+                // class ID, and the empty line can be a class without a name.
+                bool empty = false;
                 while ((line = reader.ReadLine()) != null)
                 {
                     line = line.Trim();
-                    if (lines.Count == 256 || line.Length == 0 || line.Length > 80 || line.Any(char.IsControl))
-                    { throw new FormatException("Invalid class label list."); }
+                    if (line.Length == 0) { empty = true; continue; }
+                    int number = lines.Count + 1;
+                    if (empty)
+                    { throw new FormatException("Line " + number + " is empty. The position of a label is its class ID."); }
+                    if (lines.Count == 256) { throw new FormatException("The file has more than 256 labels."); }
+                    if (line.Length > 80 || line.Any(char.IsControl))
+                    { throw new FormatException("Line " + number + " is too long or has a control character."); }
                     lines.Add(line);
                 }
                 if (lines.Count == 0) { throw new FormatException("Class label list is empty."); }

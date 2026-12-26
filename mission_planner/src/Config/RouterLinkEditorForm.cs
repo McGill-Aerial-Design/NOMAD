@@ -48,7 +48,7 @@ namespace NOMAD.MissionPlanner
             _baud.IsEditable = true;
             _baud.Text = _original.BaudRate.ToString(CultureInfo.InvariantCulture);
             _baudRow = Add(body, "Baud rate", _baud);
-            _reconnect = TextInput(_original.ReconnectSeconds.ToString("R", CultureInfo.InvariantCulture));
+            _reconnect = TextInput(_original.ReconnectSeconds.ToString("R", CultureInfo.CurrentCulture));
             Add(body, "Reconnect interval (seconds)", _reconnect);
             var footer = new Wpf.StackPanel();
             _error = WpfUi.Text("");
@@ -59,7 +59,8 @@ namespace NOMAD.MissionPlanner
             });
             var cancel = WpfUi.Action("Cancel", () => { DialogResult = DialogResult.Cancel; Close(); });
             save.IsDefault = true; cancel.IsCancel = true;
-            root.PreviewKeyDown += (sender, args) =>
+            // Not the preview event: an open list or a table cell in edit gets Escape first.
+            root.KeyDown += (sender, args) =>
             {
                 if (args.Key == System.Windows.Input.Key.Escape) { DialogResult = DialogResult.Cancel; Close(); args.Handled = true; }
             };
@@ -96,9 +97,9 @@ namespace NOMAD.MissionPlanner
             var link = _original.Snapshot();
             link.Name = _name.Text.Trim(); link.Enabled = _enabled.IsChecked == true; link.Transport = (string)_transport.SelectedItem;
             link.Priority = Integer(_priority, "priority", int.MinValue, int.MaxValue);
-            if (!double.TryParse(_reconnect.Text, NumberStyles.Float, CultureInfo.InvariantCulture, out double reconnect))
+            if (!double.TryParse(_reconnect.Text, NumberStyles.Float, CultureInfo.CurrentCulture, out double reconnect))
             { throw new ArgumentException("Enter a positive reconnect interval in seconds. " +
-                WpfNumberBox.DecimalHint(CultureInfo.InvariantCulture)); }
+                WpfNumberBox.DecimalHint(CultureInfo.CurrentCulture)); }
             link.ReconnectSeconds = reconnect;
             if (link.Transport == "UDP") { link.BindAddress = _bind.Text.Trim(); link.RemotePort = Integer(_remotePort, "remote port", 0, 65535); }
             if (link.Transport != "COM") { link.RemoteHost = _host.Text.Trim(); link.Port = Integer(_port, "port", 0, 65535); }
