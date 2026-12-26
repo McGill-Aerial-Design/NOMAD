@@ -128,8 +128,10 @@ namespace NOMAD.MissionPlanner
         private void PaintSector(double azimuth, double elevation, bool add, int sector)
         {
             int rows = (int)Math.Ceiling(BrushDegrees / BinDegrees);
-            double cosine = Math.Max(.05, Math.Cos(elevation * Radians));
-            int columns = Math.Min(Columns / 2, (int)Math.Ceiling(BrushDegrees / BinDegrees / cosine));
+            // A brush over the nadir or the zenith has cells at each azimuth.
+            double azimuths = Math.Abs(elevation) + BrushDegrees >= 90 ? 180 :
+                Math.Asin(Math.Sin(BrushDegrees * Radians) / Math.Cos(elevation * Radians)) / Radians;
+            int columns = (int)Math.Ceiling(azimuths / BinDegrees);
             for (int row = -rows; row <= rows; row++)
             {
                 double binElevation = elevation + row * BinDegrees;

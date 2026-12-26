@@ -241,15 +241,16 @@ internal static partial class VideoLifetimeTests
         using (var editor = new VisionModelEditorForm(profile))
         {
             var read = typeof(VisionModelEditorForm).GetMethod("ReadDraft", BindingFlags.Instance | BindingFlags.NonPublic);
-            File.WriteAllText(path, " person \r\nvehicle\r\n"); editor.ImportLabels(path);
+            File.WriteAllText(path, " person \r\nvehicle\r\n\r\n \r\n"); editor.ImportLabels(path);
             var imported = (VisionModelProfile)read.Invoke(editor, null);
             Check(imported.Labels.SequenceEqual(new[] { "person", "vehicle" }) &&
                 imported.AllowedClasses.SequenceEqual(new[] { 0, 1 }), "Label import changed line order or filter defaults");
-            foreach (string invalid in new[] { "", "first\n\nlast", string.Join("\n", Enumerable.Repeat("class", 257)),
+            foreach (string invalid in new[] { " ", "first\n\nlast", string.Join("\n", Enumerable.Repeat("class", 257)),
                 new string('a', 81), "class\tname", new string('a', 65537) })
             {
                 File.WriteAllText(path, invalid); bool rejected = false;
-                try { editor.ImportLabels(path); } catch (FormatException) { rejected = true; }
+                try { editor.ImportLabels(path); }
+                catch (FormatException error) { rejected = invalid[0] != 'f' || error.Message.StartsWith("Line 2 is empty"); }
                 var unchanged = (VisionModelProfile)read.Invoke(editor, null);
                 Check(rejected && unchanged.Labels.SequenceEqual(imported.Labels) &&
                     unchanged.AllowedClasses.SequenceEqual(imported.AllowedClasses),
@@ -383,6 +384,20 @@ internal static partial class VideoLifetimeTests
             Application.DoEvents();
             var editing = FindVisual<System.Windows.Controls.TextBox>(classes);
             Check(editing != null, "Class label editor was not created"); editing.Text = "renamed";
+            // Escape undoes the edit of the cell and keeps the window.
+            string before = (string)classes.Items[1].GetType().GetProperty("Label").GetValue(classes.Items[1]);
+            var key = new System.Windows.Input.KeyEventArgs(System.Windows.Input.Keyboard.PrimaryDevice,
+                System.Windows.PresentationSource.FromVisual(editing), 0, System.Windows.Input.Key.Escape)
+            { RoutedEvent = System.Windows.Input.Keyboard.PreviewKeyDownEvent };
+            editing.RaiseEvent(key);
+            if (!key.Handled) { key.RoutedEvent = System.Windows.Input.Keyboard.KeyDownEvent; editing.RaiseEvent(key); }
+            Check(editor.Visible && before == "last" &&
+                (string)classes.Items[1].GetType().GetProperty("Label").GetValue(classes.Items[1]) == before,
+                "Escape in a class name closed the editor or kept the edit");
+            Check(classes.BeginEdit(), "Could not begin the class label edit again");
+            Application.DoEvents();
+            editing = FindVisual<System.Windows.Controls.TextBox>(classes);
+            Check(editing != null, "Class label editor was not created again"); editing.Text = "renamed";
             var edited = (VisionModelProfile)read.Invoke(editor, null);
             Check(edited.Labels.SequenceEqual(new[] { "first", "renamed" }) &&
                 edited.AllowedClasses.SequenceEqual(new[] { 0, 1 }) &&

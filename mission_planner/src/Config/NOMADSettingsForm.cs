@@ -93,7 +93,8 @@ namespace NOMAD.MissionPlanner
             _tabControl.Items.Add(CreateAircraftTab()); _tabControl.Items.Add(CreateMultiLinkTab());
             _tabControl.Items.Add(CreateVideoTab()); _tabControl.Items.Add(CreateActuatorsTab());
             _tabControl.Items.Add(CreateJoystickTab()); _tabControl.Items.Add(CreatePreferencesTab());
-            root.PreviewKeyDown += (sender, args) => { if (args.Key == System.Windows.Input.Key.Escape)
+            // Not the preview event: an open list or a table cell in edit gets Escape first.
+            root.KeyDown += (sender, args) => { if (args.Key == System.Windows.Input.Key.Escape)
                 { DialogResult = DialogResult.Cancel; Close(); args.Handled = true; } };
             Controls.Add(WpfUi.Host(root));
         }

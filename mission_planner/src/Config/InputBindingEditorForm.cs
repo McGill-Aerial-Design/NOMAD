@@ -97,7 +97,8 @@ namespace NOMAD.MissionPlanner
             use.IsDefault = true; cancel.IsCancel = true;
             var footer = new Wpf.WrapPanel(); footer.Children.Add(use); footer.Children.Add(cancel);
             Wpf.DockPanel.SetDock(footer, Wpf.Dock.Bottom); root.Children.Add(footer); root.Children.Add(scroll);
-            root.PreviewKeyDown += (sender, args) => { if (args.Key == System.Windows.Input.Key.Escape)
+            // Not the preview event: an open list or a table cell in edit gets Escape first.
+            root.KeyDown += (sender, args) => { if (args.Key == System.Windows.Input.Key.Escape)
                 { DialogResult = DialogResult.Cancel; Close(); args.Handled = true; } };
             Controls.Add(WpfUi.Host(root));
             UpdateSource(original.Action, original.OtherAction);
@@ -173,7 +174,8 @@ namespace NOMAD.MissionPlanner
             if (source == "Axis" &&
                 (!float.TryParse(_deadzone.Text, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.CurrentCulture, out deadzone) ||
                 float.IsNaN(deadzone) || float.IsInfinity(deadzone) || deadzone < 0 || deadzone > 0.5f))
-            { throw new ArgumentException("Enter a deadzone from 0 to 0.5."); }
+            { throw new ArgumentException("Enter a deadzone from 0 to 0.5. " +
+                WpfNumberBox.DecimalHint(System.Globalization.CultureInfo.CurrentCulture)); }
             var binding = new InputBinding { Id = _id, Name = _name.Text.Trim(), Enabled = _enabled.IsChecked == true,
                 Device = Value(_device), Source = source,
                 Axis = _axis.SelectedItem?.ToString(), Button = _button.SelectedIndex, OtherButton = _otherButton.SelectedIndex,

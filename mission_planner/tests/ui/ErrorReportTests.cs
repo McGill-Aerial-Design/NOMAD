@@ -952,8 +952,19 @@ internal static partial class PluginUiTests
                 { if (!error.Message.Contains("Use \"" + separator + "\" for decimals")) { wrong.Add(name + ": " + error.Message); } }
             }
             using var link = new RouterLinkEditorForm(new NOMADConfig(), -1, "synthetic");
+            ((System.Windows.Controls.TextBox)HiddenField(link, "_reconnect")).Text = "2.5";
+            Refused("Reconnect interval", ",", () => link.BuildCandidate());
             ((System.Windows.Controls.TextBox)HiddenField(link, "_reconnect")).Text = "2,5";
-            Refused("Reconnect interval", ".", () => link.BuildCandidate());
+            double reconnect = link.BuildCandidate().RouterLinks.Last().ReconnectSeconds;
+            if (reconnect != 2.5) { wrong.Add("Reconnect interval \"2,5\" = " + reconnect); }
+            using var input = new InputBindingEditorForm(new NOMADConfig(), -1);
+            typeof(InputBindingEditorForm).GetMethod("SetSource", BindingFlags.Instance | BindingFlags.NonPublic).Invoke(input, new object[] { "Axis" });
+            ((System.Windows.Controls.TextBox)HiddenField(input, "_deadzone")).Text = "0.1";
+            Refused("Deadzone", ",", () =>
+            {
+                try { typeof(InputBindingEditorForm).GetMethod("BuildCandidate", BindingFlags.Instance | BindingFlags.NonPublic).Invoke(input, null); }
+                catch (TargetInvocationException error) { throw error.InnerException; }
+            });
             using var gimbal = new ServoGimbalEditorForm(new[] { new ServoGimbalAxis { Axis = "Pitch", Channel = 9 } });
             var axis = ((System.Collections.IEnumerable)HiddenField(gimbal, "_rows")).Cast<object>()
                 .First(row => ((System.Windows.Controls.CheckBox)HiddenField(row, "Use")).IsChecked == true);

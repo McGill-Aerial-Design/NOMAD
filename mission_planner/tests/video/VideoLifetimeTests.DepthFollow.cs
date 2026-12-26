@@ -261,6 +261,29 @@ internal static partial class VideoLifetimeTests
         Check(mask.Cells(DepthColumns, DepthRows, new AirframeView(image, calibration, forward, level)).Any(cell => cell) &&
             !mask.Cells(DepthColumns, DepthRows, new AirframeView(image, calibration, right, level)).Any(cell => cell),
             "A mask painted looking forward must not apply when the gimbal looks right");
+        // The brush has no holes, also over the nadir and the zenith, where its cells go around the whole circle.
+        // One cell is 2 x 2 degrees, so 2 of the 5 degrees are always inside.
+        foreach (double click in new[] { -90, -89, -87, -84.5, -60, 0, 45, 86, 89.5 })
+        {
+            var brush = new AirframeMask();
+            brush.Paint(30, click, true, 0);
+            int missed = 0;
+            for (double away = 0; away <= 2; away += .25)
+            {
+                for (double turn = 0; turn < 360; turn += 5)
+                {
+                    // The direction away degrees from the click: up the elevation axis, then across it.
+                    double up = away * Math.Cos(turn * Math.PI / 180) * Math.PI / 180;
+                    double across = away * Math.Sin(turn * Math.PI / 180) * Math.PI / 180;
+                    double tilt = click * Math.PI / 180, flat = Math.Cos(tilt) - up * Math.Sin(tilt);
+                    double bearing = 30 + Math.Atan2(across, flat) * 180 / Math.PI;
+                    double high = Math.Atan2(Math.Sin(tilt) + up * Math.Cos(tilt),
+                        Math.Sqrt(flat * flat + across * across)) * 180 / Math.PI;
+                    if (!brush.Hides(bearing, high, 0)) { missed++; }
+                }
+            }
+            Check(missed == 0, "The brush at " + click + " degrees missed " + missed + " directions within 2 degrees");
+        }
         var edge = new AirframeMask();
         int bin = AirframeMask.Index(30, 35);
         edge.Mark(bin, 10);
