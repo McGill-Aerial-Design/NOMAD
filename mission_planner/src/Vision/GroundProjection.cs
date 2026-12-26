@@ -100,6 +100,24 @@ namespace NOMAD.MissionPlanner
             return Valid(calibration, image, camera) && Project(calibration, image, camera, north, east, down, out pixel);
         }
 
+        // Image ends of an upright column: the pixels of its foot and top, footDown and topDown metres below the camera.
+        // An end behind or beside the camera is cut 87° from the view axis, which is outside the widest image (170°).
+        // False when no part of the column is in front of the camera.
+        internal static bool TryProjectColumn(VideoInputProfile calibration, Size image, GroundCameraEstimate camera,
+            double north, double east, double footDown, double topDown, out PointF foot, out PointF top)
+        {
+            foot = top = PointF.Empty;
+            if (!Valid(calibration, image, camera)) { return false; }
+            Rotate(camera, 1, 0, 0, out double fn, out double fe, out double fd);
+            double level = north * fn + east * fe;
+            double nearest = Math.Max(.11, Math.Sqrt(north * north + east * east) / 20);
+            bool footCut = level + footDown * fd < nearest, topCut = level + topDown * fd < nearest;
+            if (footCut && topCut) { return false; }
+            double cut = (nearest - level) / fd;
+            return Project(calibration, image, camera, north, east, footCut ? cut : footDown, out foot) &&
+                Project(calibration, image, camera, north, east, topCut ? cut : topDown, out top);
+        }
+
         // Image shift of a distant static point at a pixel when the camera turns from one pose to the next. It uses
         // orientation only, so it needs no position. False without a calibrated camera or across a pose epoch.
         internal static bool TryRotationShift(VideoInputProfile calibration, Size image, GroundCameraEstimate before,

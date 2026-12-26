@@ -420,33 +420,91 @@ internal static partial class VideoLifetimeTests
         var calibration = new VideoInputProfile { TrackingCalibrated = true, HorizontalFovDeg = 90 };
         int brightest(double seconds)
         {
+            var pixels = RoutePixels(route, map, seconds, MapCamera(epoch, 0));
+            // Above the horizon, where only the column is drawn; premultiplied red is the column's opacity.
             int red = 0;
-            var thread = new System.Threading.Thread(() =>
-            {
-                var visual = new System.Windows.Media.DrawingVisual();
-                using (var graphics = visual.RenderOpen())
-                {
-                    EmbeddedVideoPlayer.DrawRoute(graphics, route, map, seconds, MapCamera(epoch, 0), calibration,
-                        new System.Drawing.Size(640, 480), new System.Drawing.RectangleF(0, 0, 640, 480));
-                }
-                var bitmap = new System.Windows.Media.Imaging.RenderTargetBitmap(640, 480, 96, 96,
-                    System.Windows.Media.PixelFormats.Pbgra32);
-                bitmap.Render(visual);
-                var pixels = new byte[640 * 480 * 4];
-                bitmap.CopyPixels(pixels, 640 * 4, 0);
-                // Above the horizon, where only the column is drawn; premultiplied red is the column's opacity.
-                for (int y = 20; y < 150; y++)
-                for (int x = 316; x <= 330; x++) { red = Math.Max(red, pixels[(y * 640 + x) * 4 + 2]); }
-            });
-            thread.SetApartmentState(System.Threading.ApartmentState.STA);
-            thread.Start();
-            Check(thread.Join(TimeSpan.FromSeconds(10)), "The fade render did not finish within 10 s");
+            for (int y = 20; y < 150; y++)
+            for (int x = 316; x <= 330; x++) { red = Math.Max(red, pixels[(y * 640 + x) * 4 + 2]); }
             return red;
         }
         int now = brightest(100.5), old = brightest(100.3 + ObstacleMemory.MemorySeconds);
         Check(now > 200 && old > 60 && old < 110, "A column must fade from full red to about 35 %: just confirmed " +
             now + ", at the memory limit " + old);
         Check(brightest(100.5 + ObstacleMemory.MemorySeconds) == 0, "A column past the memory limit must not be drawn");
+    }
+
+    // The route overlay alone over a 640 x 480 frame with a 90-degree view: premultiplied BGRA pixels.
+    private static byte[] RoutePixels(FollowRoute route, ObstacleMemory map, double seconds, GroundCameraEstimate camera)
+    {
+        var pixels = new byte[640 * 480 * 4];
+        var thread = new System.Threading.Thread(() =>
+        {
+            var visual = new System.Windows.Media.DrawingVisual();
+            using (var graphics = visual.RenderOpen())
+            {
+                EmbeddedVideoPlayer.DrawRoute(graphics, route, map, seconds, camera,
+                    new VideoInputProfile { TrackingCalibrated = true, HorizontalFovDeg = 90 },
+                    new System.Drawing.Size(640, 480), new System.Drawing.RectangleF(0, 0, 640, 480));
+            }
+            var bitmap = new System.Windows.Media.Imaging.RenderTargetBitmap(640, 480, 96, 96,
+                System.Windows.Media.PixelFormats.Pbgra32);
+            bitmap.Render(visual);
+            bitmap.CopyPixels(pixels, 640 * 4, 0);
+        });
+        thread.SetApartmentState(System.Threading.ApartmentState.STA);
+        thread.Start();
+        Check(thread.Join(TimeSpan.FromSeconds(10)), "The route render did not finish within 10 s");
+        return pixels;
+    }
+
+    // From 4 m away, 60 degrees down and 10 m up, the top of the 13 m pole is behind the camera. The pole foot is
+    // 10.66 m along the view axis and 1.54 m below it, at row 286. The red column must go from there to the top edge.
+    private static void CloseColumnStaysWhenTheCameraLooksDown()
+    {
+        var epoch = new object();
+        var map = new ObstacleMemory();
+        for (int scan = 0; scan < 3; scan++) { map.Integrate(MapCamera(epoch, 0), PointScan(PoleScene()), 100 + scan * .2); }
+        double latitude = MapHomeLatitude + 16.2 / 6378137 * 180 / Math.PI;
+        var camera = new GroundCameraEstimate(epoch, latitude, MapHomeLongitude, 110, 100, -60, 0, 0, 1, "test", 0,
+            MapHomeLatitude, MapHomeLongitude);
+        var route = new FollowRoute(epoch, 0, 0, new List<double[]> { new[] { 3.0, 16.2 }, new[] { 3.0, 30.0 } }, 0);
+        var pixels = RoutePixels(route, map, 100.5, camera);
+        var rows = Enumerable.Range(0, 480).Where(y => Enumerable.Range(310, 60).Any(x =>
+        {
+            int at = (y * 640 + x) * 4;
+            return pixels[at + 2] > 150 && pixels[at + 1] < 120 && pixels[at] < 120;
+        })).ToList();
+        Check(rows.Count > 270 && rows[0] <= 2 && Math.Abs(rows.Last() - 286) <= 4,
+            "The column must go from the pole foot at row 286 to the top edge, was " + rows.Count + " rows" +
+            (rows.Count == 0 ? "" : ", " + rows[0] + " to " + rows.Last()));
+    }
+
+    // The ends of an upright column 6 m north of a camera 10 m up. Its image row is 240 less 320 times the tangent of
+    // the angle above the view axis.
+    private static void ColumnEndsAreCutAtTheView()
+    {
+        var epoch = new object();
+        var calibration = new VideoInputProfile { TrackingCalibrated = true, HorizontalFovDeg = 90 };
+        var image = new System.Drawing.Size(640, 480);
+        (System.Drawing.PointF Foot, System.Drawing.PointF Top)? Ends(double pitch, double north, double topUp) =>
+            GroundProjection.TryProjectColumn(calibration, image, new GroundCameraEstimate(epoch, MapHomeLatitude,
+                MapHomeLongitude, 110, 100, pitch, 0, 0, 1, "test"), north, 0, 10, 10 - topUp, out var foot,
+                out var top) ? (foot, top) : ((System.Drawing.PointF, System.Drawing.PointF)?)null;
+        double Row(double above) => 240 - 320 * Math.Tan(above * Math.PI / 180);
+        double down = Math.Atan2(10, 6) * 180 / Math.PI;
+
+        var whole = Ends(-30, 6, 12);
+        Check(whole.HasValue && Math.Abs(whole.Value.Foot.Y - Row(30 - down)) < .1 &&
+            Math.Abs(whole.Value.Top.Y - Row(30 + Math.Atan2(2, 6) * 180 / Math.PI)) < .1,
+            "A column in front of the camera must keep both ends, was " + whole);
+        var tall = Ends(-60, 6, 18);
+        Check(tall.HasValue && Math.Abs(tall.Value.Foot.Y - Row(60 - down)) < .1 && tall.Value.Top.Y < -1000 &&
+            tall.Value.Top.Y > -20000 && Math.Abs(tall.Value.Top.X - 320) < .1,
+            "A top behind the camera must be cut above the image, was " + tall);
+        var up = Ends(45, 6, 18);
+        Check(up.HasValue && up.Value.Foot.Y > 1000 && Math.Abs(up.Value.Top.Y - Row(Math.Atan2(8, 6) * 180 / Math.PI - 45)) < .1,
+            "A foot behind the camera must be cut below the image, was " + up);
+        Check(Ends(-10, -6, 18) == null, "A column behind the camera must have no image");
     }
 
     // A path that leaves the view and comes back draws two ribbon parts, never one outline across the gap.
