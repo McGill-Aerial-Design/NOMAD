@@ -28,7 +28,9 @@ physical link back at the router's own loopback consumer.
 The engine retains UDP/TCP/serial transport, MAVLink frame parsing, link health,
 active-link failover/recovery, duplicate suppression and parameter-transaction pinning.
 Commands leave on one selected link. A failed send is reported without engine-level
-frame retry; MP owns higher-level command retries. A link that has the aircraft does not
+frame retry; MP owns higher-level command retries. A frame with a wrong checksum is not passed on, and it counts as a
+frame error of its link; the search for the next frame starts inside its bytes. The router has the checksum seed only of
+the messages that it reads. For all others, 1 of 256 damaged frames passes, and Mission Planner drops that one. A link that has the aircraft does not
 prove command authority or physical aircraft outcomes.
 
 ### When a link has the aircraft

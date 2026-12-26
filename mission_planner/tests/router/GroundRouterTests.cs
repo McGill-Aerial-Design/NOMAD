@@ -77,6 +77,9 @@ internal static partial class GroundRouterTests
         Run("parser: garbage before frame is skipped", ParserGarbageSkipped);
         Run("parser: signed v2 frame", ParserSignedV2);
         Run("parser: frame split across chunk boundary", ParserChunkBoundary);
+        Run("parser: a damaged length loses one frame", ParserDamagedLength);
+        Run("parser: a stray start byte loses no frame", ParserStrayStart);
+        Run("parser: a damaged frame is not passed on", ParserDamagedFrame);
         Run("health: classification thresholds", HealthClassification);
         Run("health: only an autopilot heartbeat is the aircraft", AircraftHeartbeats);
         Run("aircraft: other senders do not hold a link that lost the aircraft", ForeignSendersDoNotHoldLink);
@@ -229,6 +232,62 @@ internal static partial class GroundRouterTests
         CheckEq(msgids.Count, 1, "only complete frame emitted from first chunk");
         p.Push(chunk2, chunk2.Length, m => msgids.Add(m.Msgid));
         Check(msgids.SequenceEqual(new uint[] { 10, 11 }), "both frames recovered across chunk boundary");
+    }
+
+    // ATTITUDE from pymavlink: a message that the router does not read, with a payload of 28 bytes.
+    private static readonly byte[] Attitude =
+    {
+        0xFD, 0x1C, 0x00, 0x00, 0x07, 0x01, 0x01, 0x1E, 0x00, 0x00, 0x40, 0xE2, 0x01, 0x00, 0xCD, 0xCC, 0xCC, 0x3D, 0xCD, 0xCC,
+        0x4C, 0xBE, 0x00, 0x00, 0xC0, 0x3F, 0x0A, 0xD7, 0x23, 0x3C, 0x0A, 0xD7, 0xA3, 0x3C, 0x8F, 0xC2, 0xF5, 0x3C, 0xC1, 0xD7,
+    };
+
+    private static List<MavlinkFrame> Parse(MavlinkFrameParser parser, IEnumerable<byte> bytes)
+    {
+        var frames = new List<MavlinkFrame>();
+        var data = bytes.ToArray();
+        parser.Push(data, data.Length, frames.Add);
+        return frames;
+    }
+
+    private static void ParserDamagedLength()
+    {
+        foreach (byte length in new byte[] { 0, 60, 255 })
+        {
+            var parser = new MavlinkFrameParser();
+            var bytes = Enumerable.Range(0, 12).SelectMany(_ => Attitude).ToArray();
+            bytes[Attitude.Length + 1] = length;
+            var frames = Parse(parser, bytes);
+            CheckEq(frames.Count, 11, "length " + length + ": the good frames");
+            Check(frames.All(frame => frame.Raw.SequenceEqual(Attitude)), "length " + length + ": the frames are unchanged");
+            CheckEq(parser.ResyncCount, 1, "length " + length + ": the frame errors");
+        }
+    }
+
+    private static void ParserStrayStart()
+    {
+        foreach (byte start in new byte[] { 0xFD, 0xFE })
+        {
+            var parser = new MavlinkFrameParser();
+            var frames = Parse(parser, new[] { start }.Concat(Enumerable.Range(0, 12).SelectMany(_ => Attitude)));
+            CheckEq(frames.Count, 12, "stray " + start + ": the good frames");
+            Check(parser.ResyncCount > 0, "stray " + start + ": the frame error is counted");
+        }
+    }
+
+    private static void ParserDamagedFrame()
+    {
+        // Each byte after the length, in a message that the router reads and in one that it does not.
+        foreach (var good in new[] { Frames.Heartbeat(1, 1, 5), Attitude })
+        {
+            for (int index = 3; index < good.Length; index++)
+            {
+                var damaged = (byte[])good.Clone();
+                damaged[index] ^= 0x10;
+                var parser = new MavlinkFrameParser();
+                CheckEq(Parse(parser, damaged).Count, 0, "damaged byte " + index + " of " + good.Length);
+                CheckEq(parser.ResyncCount, 1, "damaged byte " + index + " of " + good.Length + ": the frame errors");
+            }
+        }
     }
 
     // ============================================================

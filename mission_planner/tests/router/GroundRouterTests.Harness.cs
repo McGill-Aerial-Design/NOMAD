@@ -83,8 +83,8 @@ internal static partial class GroundRouterTests
             f[8] = (byte)((msgid >> 8) & 0xFF);
             f[9] = (byte)((msgid >> 16) & 0xFF);
             Buffer.BlockCopy(payload, 0, f, 10, payload.Length);
-            // CRC/signature left zero — the router's parser frames only, no CRC check.
-            return f;
+            // The signature stays zero, because the router does not check it.
+            return WithChecksum(f, 10 + payload.Length, msgid);
         }
 
         public static byte[] V1(byte sysid, byte compid, byte msgid, byte seq, byte[] payload)
@@ -93,7 +93,14 @@ internal static partial class GroundRouterTests
             f[0] = 0xFE; f[1] = (byte)payload.Length;
             f[2] = seq; f[3] = sysid; f[4] = compid; f[5] = msgid;
             Buffer.BlockCopy(payload, 0, f, 6, payload.Length);
-            return f;
+            return WithChecksum(f, 6 + payload.Length, msgid);
+        }
+
+        public static byte[] WithChecksum(byte[] frame, int end, uint msgid)
+        {
+            ushort crc = MavlinkChecksum.Add(MavlinkChecksum.Of(frame, end), MavlinkChecksum.Extra(msgid) ?? 39);
+            frame[end] = (byte)crc; frame[end + 1] = (byte)(crc >> 8);
+            return frame;
         }
 
         public static byte[] Heartbeat(byte sysid, byte compid, byte seq) => V2(sysid, compid, 0, seq, new byte[9]);

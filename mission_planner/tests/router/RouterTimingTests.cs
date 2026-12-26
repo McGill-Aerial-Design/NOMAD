@@ -156,14 +156,14 @@ internal static partial class GroundRouterTests
         Heard("ground station, autopilot 0", false, Frames.V2(255, 190, 0, 0, Payload(station, 0)));
         Heard("companion computer", false, Frames.V2(1, 191, 0, 0, Payload(companion, invalid)));
         Heard("gimbal", false, Frames.V2(1, 154, 0, 0, Payload(gimbal, invalid)));
-        // The payload ends after the type, so the autopilot is 0. The CRC bytes after it are not payload.
-        var cut = Frames.V2(255, 190, 0, 0, new byte[] { 0, 0, 0, 0, station });
-        cut[15] = ardupilot;
-        Heard("ground station, short payload", false, cut);
+        // The payload ends after the type, so the autopilot is 0. The CRC bytes after it are not payload. The sequence number
+        // is the one that gives the first CRC byte the value of an autopilot type.
+        byte[] Cut(byte system, byte component, byte type, byte crc) => Enumerable.Range(0, 256)
+            .Select(seq => Frames.V2(system, component, 0, (byte)seq, new byte[] { 0, 0, 0, 0, type }))
+            .First(frame => frame[15] == crc);
+        Heard("ground station, short payload", false, Cut(255, 190, station, ardupilot));
         Heard("autopilot 0 and type 0, short payload", true, Frames.V2(1, 5, 0, 0, new byte[] { 1 }));
-        cut = Frames.V2(1, 5, 0, 0, new byte[] { 0, 0, 0, 0, quadrotor });
-        cut[15] = invalid;
-        Heard("autopilot 0, short payload", true, cut);
+        Heard("autopilot 0, short payload", true, Cut(1, 5, quadrotor, invalid));
     }
 
     private static async Task LearnedPhysicalPeer()
