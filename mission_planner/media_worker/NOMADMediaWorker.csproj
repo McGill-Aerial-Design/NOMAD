@@ -25,7 +25,7 @@
     <Compile Include="*.cs" />
     <Compile Include="..\src\Vision\*.cs" Exclude="..\src\Vision\VisionModelCatalog.cs;..\src\Vision\GroundProjection.cs;..\src\Vision\DepthObstacles.cs" />
     <Compile Include="..\src\UI\FailureLimit.cs" />
-    <Compile Include="..\src\Media\MediaWorkerProtocol.cs;..\src\Media\MediaWorkerFolders.Hold.cs;..\src\Media\MediaPixels.cs;..\src\Media\VideoBufferMap.cs;..\src\Media\GStreamerVideoPipeline.cs;..\src\Media\FisheyeLens.cs" />
+    <Compile Include="..\src\Media\MediaWorkerProtocol.cs;..\src\Media\MediaWorkerFolders.Hold.cs;..\src\Media\MediaPixels.cs;..\src\Media\VideoBufferMap.cs;..\src\Media\GStreamerVideoPipeline.cs;..\src\Media\FisheyeLens.cs;..\src\Media\LensRectifier.cs" />
     <Compile Include="..\..\build\release\ReleaseIdentity.cs" />
   </ItemGroup>
   <!-- prepare_vision.ps1 writes these packed files. VisionRuntime unpacks each one and checks its SHA-256. -->

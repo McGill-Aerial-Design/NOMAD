@@ -8,7 +8,7 @@ script gives it ArduCopter SITL as the aircraft: it sends each setpoint as a GUI
 proximity data, so only NOMAD avoids the trunks. GUID_TIMEOUT is set to --hold, and the planner assumes it.
 
 Each run prints reach, collisions (a pass nearer than 0.35 m to a trunk), nearest trunk surface and time.
-The exit code is 1 when a run collides or fails.
+The exit code is 1 when a run collides, fails or, without --stall, does not reach its goal.
 Usage: python scripts/simulation/follow_planner_sitl.py --sitl "%USERPROFILE%/Documents/Mission Planner/sitl"
        [--seeds 1-10] [--walled] [--hold 0.5] [--stall 3] [--parallel 4]
 --stall S stops NOMAD's setpoints at S + 1.3 * seed seconds; ArduCopter then flies the last one for --hold.
@@ -175,7 +175,9 @@ def fly(
                 result = result or "harness failed: " + line.strip()
         h.velocity(link, 0, 0)
         if track:
-            reached = track.last is not None and math.dist(track.last, (goal, 0.0)) < 3
+            if track.last is None:
+                raise RuntimeError("The go-to driver stopped before its first step")
+            reached = math.dist(track.last, (goal, 0.0)) < 3
             clearance = max(track.clearance, h.VEHICLE_RADIUS)
             oracle = h.oracle_length(track.trees, (0.0, 0.0), (goal, 0.0), clearance) if reached else None
             record = {"scenario": case, "seed": seed, "feed": "nomad-planner", "variant": variant, "speed": speed}
@@ -256,6 +258,13 @@ def send_points(link, feed, pending: list, north: float, east: float, attitude) 
         )
 
 
+def passed(line: str, stall: float = None) -> bool:
+    """True when this result line of fly() has no error, no collision and, without --stall, an arrival."""
+    if "ERROR" in line or ("collisions 0" not in line and '"collisions": 0' not in line):
+        return False
+    return stall is not None or "reached 1" in line or '"reached": true' in line
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--sitl", type=Path, required=True, help="folder with ArduCopter.exe and default_params")
@@ -313,7 +322,7 @@ def main() -> int:
         for run in runs:
             line = run.result()
             print(line, flush=True)
-            failed |= ("collisions 0" not in line and '"collisions": 0' not in line) or "ERROR" in line
+            failed |= not passed(line, args.stall)
     return 1 if failed else 0
 
 
