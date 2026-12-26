@@ -388,6 +388,7 @@ internal static partial class GroundRouterTests
         Hello("a station with MAVLink 1", Bytes("fe0907ffbe00000000000608000403ce51"), "fe0907febe000000000006080004036354");
         var signed = heartbeat.Concat(new byte[13]).ToArray();
         signed[2] = 1;
+        Frames.WithChecksum(signed, 19, 0);
         Hello("a station that signs", signed, station254);
     }
 
