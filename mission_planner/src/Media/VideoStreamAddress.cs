@@ -3,6 +3,8 @@
 using System;
 using System.Globalization;
 using System.Linq;
+using System.Net;
+using System.Net.Sockets;
 
 namespace NOMAD.MissionPlanner
 {
@@ -28,12 +30,22 @@ namespace NOMAD.MissionPlanner
         }
 
         // A loopback host (udp://127.0.0.1:port, udp://localhost:port, udp://[::1]:port) receives on loopback only, so
-        // a local sender needs no firewall exception. Any other host keeps the all-interfaces receiver, as before.
-        internal static string UdpLoopbackBind(string url)
+        // a local sender needs no firewall exception. Any other host keeps the all-interfaces receiver.
+        internal static string UdpBind(string url)
         {
             if (!Uri.TryCreate(url, UriKind.Absolute, out var uri) || string.IsNullOrEmpty(uri.Host) || !uri.IsLoopback)
-            { return ""; }
+            { return UdpGroup(url); }
             return uri.HostNameType == UriHostNameType.IPv6 ? " address=::1" : " address=127.0.0.1";
+        }
+
+        // udpsrc joins a multicast group only if it gets the address of the group. Empty: the address is not a group.
+        internal static string UdpGroup(string url)
+        {
+            if (!Uri.TryCreate(url, UriKind.Absolute, out var uri) || !IPAddress.TryParse(uri.DnsSafeHost, out var host))
+            { return ""; }
+            bool group = host.IsIPv6Multicast ||
+                (host.AddressFamily == AddressFamily.InterNetwork && host.GetAddressBytes()[0] >> 4 == 14);
+            return group ? " address=" + host : "";
         }
 
         internal static string QuotedRtspUrl(string url)

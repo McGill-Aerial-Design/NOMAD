@@ -240,7 +240,7 @@ namespace NOMAD.MissionPlanner
         private void OnLinkFailover(object sender, FailoverEventArgs change) =>
             Log.Info($"Link failover {LinkName(change.FromLink)} → {LinkName(change.ToLink)}: {change.Reason}");
 
-        private string LinkName(string id) => id == LinkType.None ? "none" : _connectionManager?.LinkName(id) ?? id;
+        private string LinkName(string id) => _connectionManager?.LinkName(id) ?? id;
 
         // Runs on the router thread after each status tick.
         private void OnLinkStatus(string active, IReadOnlyCollection<string> heard) =>

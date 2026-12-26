@@ -79,6 +79,8 @@ namespace NOMAD.MissionPlanner
         IReadOnlyCollection<FailoverEventArgs> FailoverLog { get; }
 
         bool SwitchToLink(string target);
+        // The name for the operator, or "none".
+        string LinkName(string id);
 
         event EventHandler<LinkStatusChangedEventArgs> LinkStatusChanged;
         event EventHandler<FailoverEventArgs> FailoverOccurred;
@@ -177,15 +179,15 @@ namespace NOMAD.MissionPlanner
         {
             var router = _router;
             if (router == null) { return "Router stopped; configure physical links in this profile"; }
-            string active = router.ActiveLink;
-            return "Active: " + (active == LinkType.None ? "none" : LinkName(active)) + " | " +
+            return "Active: " + LinkName(router.ActiveLink) + " | " +
                 string.Join(" | ", router.Links.Select(link => LinkName(link.Type) + ": " + link.Health));
         }
 
         // The name for the operator. Settings gives each link an ID of 37 characters, and shows only the name. A link without a
         // name, and links with the same name, also show where they connect.
-        internal string LinkName(string id)
+        public string LinkName(string id)
         {
+            if (id == LinkType.None) { return "none"; }
             var links = _config.Links ?? new List<LinkConfig>();
             var link = links.FirstOrDefault(item => item?.Id == id);
             if (link == null) { return id; }

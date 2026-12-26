@@ -55,7 +55,8 @@ Live depth and follow values are on the buttons: hover over **Depth** or **Fly f
 The playback, tracking and status controls remain available in full screen.
 
 Network inputs accept RTSP codecs supported by the installed GStreamer decoder,
-or RTP/H.264 UDP such as `udp://@:5600`. RTSP offers TCP/UDP and a 0-5000 ms
+or RTP/H.264 UDP such as `udp://@:5600`. A UDP address with a multicast group, such as
+`udp://239.1.2.3:5600`, joins that group. RTSP offers TCP/UDP and a 0-5000 ms
 jitter buffer. Its settings do not affect UDP/local capture. The decoded queue
 holds 1-120 frames; **Drop old frames** bounds old queue/jitter data. Display and
 appsink still retain the latest frame, so playback is not lossless recording.

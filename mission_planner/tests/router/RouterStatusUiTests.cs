@@ -105,19 +105,21 @@ internal static class RouterStatusUiTests
     // The router stamps a failover in UTC. The log must show it in local time, as for the other lines.
     private static void LinkPanelLogClock()
     {
-        using var manager = new MAVLinkConnectionManager();
+        const string radio = "link_0123456789abcdef0123456789abcdef";
+        using var manager = new MAVLinkConnectionManager(new MAVLinkConnectionManager.ConnectionConfig
+        { Links = new List<LinkConfig> { new LinkConfig { Id = radio, Name = "Radio", Port = 14550 } } });
         using var panel = new LinkHealthPanel(manager, new NOMADConfig());
         var handle = panel.Handle;
         var log = (Wpf.ListBox)typeof(LinkHealthPanel).GetField("_log", PrivateInstance).GetValue(panel);
         var failover = (EventHandler<FailoverEventArgs>)typeof(MAVLinkConnectionManager)
             .GetField("FailoverOccurred", PrivateInstance).GetValue(manager);
         var utc = new DateTime(2026, 6, 15, 12, 0, 0, DateTimeKind.Utc);
-        failover(manager, new FailoverEventArgs { FromLink = "radio", ToLink = "lte", Reason = "poor", Timestamp = utc });
-        string expected = "[" + utc.ToLocalTime().ToString("HH:mm:ss") + "] radio";
+        failover(manager, new FailoverEventArgs { FromLink = radio, ToLink = LinkType.None, Reason = "poor", Timestamp = utc });
+        string expected = "[" + utc.ToLocalTime().ToString("HH:mm:ss") + "] Radio → none   poor";
         if (utc.ToLocalTime().Hour == utc.Hour)
         { Console.WriteLine("NOT PROVEN: this computer uses UTC, so the log clock check cannot find a UTC line."); }
-        Check(log.Items.Count == 1 && log.Items[0].ToString().StartsWith(expected),
-            "Failover line must start with '" + expected + "' but is '" + log.Items[0] + "'.");
+        Check(log.Items.Count == 1 && log.Items[0].ToString() == expected,
+            "Failover line must be '" + expected + "' but is '" + log.Items[0] + "'.");
     }
 
     private static void LinkPanelLifetime()

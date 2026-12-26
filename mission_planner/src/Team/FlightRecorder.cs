@@ -227,7 +227,9 @@ namespace NOMAD.MissionPlanner
         private static void AddMode(FlightRecord record, FlightSample sample)
         {
             var modes = record.Modes;
-            if (modes.Count > 0 && modes[modes.Count - 1].EndsWith(" " + sample.Mode) || modes.Count >= 500) { return; }
+            // An entry is "mm:ss mode". A mode name can end with another one, as Auto RTL does.
+            string last = modes.Count == 0 ? null : modes[modes.Count - 1];
+            if (last != null && last.Substring(last.IndexOf(' ') + 1) == sample.Mode || modes.Count >= 500) { return; }
             var time = sample.Now - record.Start;
             modes.Add(((int)time.TotalMinutes).ToString("00", CultureInfo.InvariantCulture) + ":" +
                 time.Seconds.ToString("00", CultureInfo.InvariantCulture) + " " + sample.Mode);

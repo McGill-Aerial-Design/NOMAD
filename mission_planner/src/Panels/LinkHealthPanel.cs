@@ -59,7 +59,8 @@ namespace NOMAD.MissionPlanner
 
         private void OnLinkStatusChanged(object sender, LinkStatusChangedEventArgs e) => UiAsync.RunSync(this, RefreshAll, "Link status");
         private void OnFailoverOccurred(object sender, FailoverEventArgs e) => UiAsync.RunSync(this,
-            () => AppendLog(e.Timestamp.ToLocalTime(), $"{e.FromLink} → {e.ToLink}   {e.Reason}"), "Link failover log");
+            () => AppendLog(e.Timestamp.ToLocalTime(),
+                $"{_provider.LinkName(e.FromLink)} → {_provider.LinkName(e.ToLink)}   {e.Reason}"), "Link failover log");
         private void OnActiveLinkChanged(object sender, string link) => UiAsync.RunSync(this, RefreshAll, "Link status");
         private void OnLogMessage(object sender, string message) => UiAsync.RunSync(this,
             () => AppendLog(DateTime.Now, message), "Link log");
@@ -74,7 +75,7 @@ namespace NOMAD.MissionPlanner
         private void ShowLinks()
         {
             var links = _provider.LinkStatistics; var active = _provider.ActiveLink; var ovr = _provider.ManualOverride;
-            _active.Text = !_provider.IsRouterAvailable ? "Active: unavailable" : $"Active: {(active == LinkType.None ? "—" : active.ToString())}";
+            _active.Text = !_provider.IsRouterAvailable ? "Active: unavailable" : $"Active: {(active == LinkType.None ? "—" : _provider.LinkName(active))}";
             _active.Foreground = !_provider.IsRouterAvailable || string.IsNullOrEmpty(active) ? WpfTheme.Warning : WpfTheme.Text;
             _status.Text = LinkStatusDisplay.FormatRouterStatus(_provider.IsMonitoring, links);
             _status.Foreground = _provider.IsRouterAvailable ? WpfTheme.SecondaryText : WpfTheme.Error;
@@ -92,7 +93,7 @@ namespace NOMAD.MissionPlanner
             }
             foreach (var stats in links)
                 if (_cards.TryGetValue(stats.Type, out var card)) card.Update(stats, active == stats.Type, ovr == stats.Type);
-            _override.Text = ovr == LinkType.None ? "" : $"Manual override → {ovr}";
+            _override.Text = ovr == LinkType.None ? "" : $"Manual override → {_provider.LinkName(ovr)}";
             _release.Visibility = ovr == LinkType.None ? Visibility.Collapsed : Visibility.Visible;
         }
         // All lines show local time. The router stamps a failover in UTC.
