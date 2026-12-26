@@ -107,13 +107,13 @@ internal static partial class VideoLifetimeTests
         }
         Console.WriteLine("constructed-grid sky/treeline hits/open points/farthest open point m (h 4, 10, 30, 50 m; " +
             "each level, pitched -20; each linear sky, linear treeline 80 m, curved sky, curved treeline): " + sky);
-        // Pinned on the code with the pooled ground fit: no sky hits, and no more open points than before it.
-        string expectedSky = "0/0/0 0/0/0 far-sky 0/0/0 0/0/0 0/0/0 far-sky 0/0/0 0/0/0 0/0/0 far-sky 0/0/0 0/0/0 " +
-            "0/0/0 far-sky 0/0/0 0/0/0 0/0/0 far-sky 0/0/0 0/0/0 0/0/0 far-sky 0/232/69 0/0/0 0/0/0 " +
-            "far-sky 0/0/0 0/0/0 0/0/0 far-sky 0/0/0 0/0/0 0/0/0 far-sky refused 0/113/163 0/0/0 " +
-            "far-sky 0/50/1509 0/0/0 0/0/0 far-sky 0/0/0 0/96/171 0/0/0 far-sky refused 0/0/0 0/0/0 " +
-            "far-sky 0/0/0 0/289/261 0/289/264 far-sky 0/289/261 0/0/0 0/0/0 far-sky 0/0/0 0/143/239 " +
-            "0/143/244 far-sky 0/143/251 ";
+        // Pinned on the code with the pooled ground fit: no sky hits. Water below the aircraft that reads as sky (far-sky
+        // at 30 m) does not refuse the scan: the ground beyond it gives the scale.
+        string expectedSky = "0/0/0 0/0/0 far-sky 0/0/0 0/0/0 0/0/0 far-sky 0/0/0 0/0/0 0/0/0 far-sky 0/0/0 0/0/0 0/0/0 " +
+            "far-sky 0/0/0 0/0/0 0/0/0 far-sky 0/0/0 0/0/0 0/0/0 far-sky 0/0/0 0/0/0 0/0/0 far-sky 0/0/0 " +
+            "0/0/0 0/0/0 far-sky 0/0/0 0/0/0 0/0/0 far-sky 0/0/0 0/113/163 0/0/0 far-sky 0/227/217 0/0/0 " +
+            "0/0/0 far-sky 0/0/0 0/96/171 0/0/0 far-sky 0/96/192 0/0/0 0/0/0 far-sky 0/0/0 0/289/261 " +
+            "0/289/264 far-sky 0/289/261 0/0/0 0/0/0 far-sky 0/0/0 0/143/239 0/143/253 far-sky 0/143/245 ";
         Check(sky.ToString() == expectedSky && skyHits.ToString().Split(' ').All(value => value == "" || value == "0" ||
             value == "-1"), "Sky or a far treeline changed: " + sky);
 
@@ -174,6 +174,73 @@ internal static partial class VideoLifetimeTests
         { airframe[index] = index / DepthColumns < 12 && (index % DepthColumns < 10 || index % DepthColumns > 21); }
         Check(Math.Abs(PooledScan(4, -15, 0, 28, airframe).NearestMeters - 28) < .5,
             "A masked airframe beside a trunk 28 m ahead must not hide it");
+    }
+
+    // A wall taller than the aircraft, straight ahead over flat ground, with 3% noise. The scale must come from the ground
+    // and not from the wall: the wall reads at its distance. Too near to show enough ground, it may refuse, never misread.
+    private static void DepthWideWalls()
+    {
+        var table = new StringBuilder();
+        var wrong = new StringBuilder();
+        var random = new Random(3);
+        foreach (var pose in new[] { new[] { 4.0, -10, 0 }, new[] { 6.0, -10, 0 }, new[] { 10.0, -10, 0 },
+            new[] { 4.0, -20, 0 }, new[] { 6.0, -20, 0 }, new[] { 10.0, -20, 0 }, new[] { 6.0, -10, 20 }, new[] { 6.0, -10, 90 } })
+        {
+            double height = pose[0], pitch = pose[1], roll = pose[2];
+            // The 80 degree lens sees 32 degrees down from its axis, 40 when the aircraft is on its side.
+            double nearestGround = height / Math.Tan(((roll == 90 ? 40 : 32.2) - pitch) * Math.PI / 180);
+            foreach (double width in new[] { 6.0, 30.0, 400.0 })
+            {
+                foreach (double distance in new[] { 8.0, 10, 12, 15, 20 })
+                {
+                    string scene = "height " + height + ", pitch " + pitch + ", roll " + roll + ", " + width + " m wide, " +
+                        distance + " m ahead: ";
+                    var clean = WallGrid(height, pitch, roll, width, distance);
+                    for (int trial = 0; trial < 5; trial++)
+                    {
+                        var grid = clean.Select(value => (float)(.1 + value * (.97 + .06 * random.NextDouble()))).ToArray();
+                        string reason = DepthObstacles.Scan(grid, DepthColumns, DepthRows, new Size(640, 480),
+                            new VideoInputProfile { TrackingCalibrated = true, HorizontalFovDeg = 80 },
+                            WallCamera(height, pitch, roll), 90, out var scan);
+                        string result = reason ?? scan.NearestMeters.ToString("0.0") + " m";
+                        if (trial == 0) { table.AppendLine(scene + result); }
+                        if (reason == null ? Math.Abs(scan.NearestMeters / distance - 1) > .08 : distance > 1.6 * nearestGround)
+                        { wrong.AppendLine(scene + result); }
+                    }
+                }
+            }
+        }
+        Console.WriteLine(table);
+        Check(wrong.Length == 0, "A wide wall read at the wrong distance, or was lost:\n" + wrong);
+    }
+
+    private static GroundCameraEstimate WallCamera(double height, double pitch, double roll) =>
+        new GroundCameraEstimate(new object(), 45, 0, 100 + height, 100, pitch, roll, 90, 1, "test");
+
+    // Disparity of the wall and the ground, each cell pooled as MonocularDepth.Pool does.
+    private static double[] WallGrid(double height, double pitch, double roll, double width, double distance)
+    {
+        const int Samples = 6;
+        var camera = WallCamera(height, pitch, roll);
+        double focal = 320 / Math.Tan(40 * Math.PI / 180);
+        var grid = new double[DepthColumns * DepthRows];
+        var cell = new double[Samples * Samples];
+        for (int index = 0; index < grid.Length; index++)
+        {
+            for (int sample = 0; sample < cell.Length; sample++)
+            {
+                double x = (index % DepthColumns + (sample % Samples + .5) / Samples) * 640 / DepthColumns;
+                double y = (index / DepthColumns + (sample / Samples + .5) / Samples) * 480 / DepthRows;
+                GroundProjection.Rotate(camera, 1, (x - 320) / focal, (y - 240) / focal, out double north, out double east,
+                    out double down);
+                double along = distance / east;
+                bool wall = Math.Abs(north * along) < width / 2 && down * along <= height;
+                cell[sample] = 2 * (wall ? 1 / along : Math.Max(0, down / height));
+            }
+            Array.Sort(cell);
+            grid[index] = cell[(int)(cell.Length * .9)];
+        }
+        return grid;
     }
 
     // A trunk 1.8 m wide and 12 m tall straight ahead over flat ground, each cell pooled as MonocularDepth.Pool does.

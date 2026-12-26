@@ -20,6 +20,8 @@ namespace NOMAD.MissionPlanner
         // An obstacle reads at most 60% of the ground depth behind it; ground reads within 25% of it.
         private const double ObstacleFraction = .6, GroundTolerance = .25, GroundRangeMeters = 300;
         private const int MinimumGroundCells = 24;
+        // Ground reads nearer from cell to cell at this share or more of the rate of the ground near the aircraft.
+        private const double GroundRiseShare = .2;
         // MonocularDepth.Pool keeps this quantile of each cell's disparity: the near part of a ground cell.
         private const double PooledShare = .9;
         // A cell above the horizon that reads farther than the far ground counts only if it stands out from the sky of
@@ -83,7 +85,8 @@ namespace NOMAD.MissionPlanner
                 if (groundDepth[index] <= GroundRangeMeters && GeoMath.Finite(value) && value > 0 &&
                     airframe?[index] != true) { samples.Add(index); }
             }
-            if (!TryFit(grid, groundDepth, samples, out double scale, out double shift, out int used))
+            var level = LevelGround(grid, columns, groundDepth, samples);
+            if (!TryFit(grid, groundDepth, level, out double scale, out double shift, out int used))
             { return "too little level ground in view to scale depth (" + samples.Count + " cells); tilt the camera down"; }
             double skyGate = FarGround(grid, samples, groundDepth, scale, shift, airframe);
             var rowGates = RowGates(grid, columns, rows, down, airframe, skyGate, scale / MaximumRangeMeters + shift);
@@ -143,6 +146,43 @@ namespace NOMAD.MissionPlanner
             return null;
         }
 
+        // The samples that see ground and not something upright on it. The inverse depth of level ground grows at the same
+        // rate from each cell to the next one nearer to the aircraft; on a wall, building or tree line it stays the
+        // same. Without this step, a wide wall is most of the samples and the outlier step of TryFit keeps it.
+        private static List<int> LevelGround(float[] grid, int columns, double[] depth, List<int> samples)
+        {
+            var known = new HashSet<int>(samples);
+            // Along the columns of the grid, or along its rows when the camera is rolled on its side.
+            double down = 0, across = 0;
+            foreach (int index in samples)
+            {
+                if (known.Contains(index + columns)) { down = Math.Abs(1 / depth[index + columns] - 1 / depth[index]); }
+                if (index % columns < columns - 1 && known.Contains(index + 1))
+                { across = Math.Abs(1 / depth[index + 1] - 1 / depth[index]); }
+            }
+            int step = down >= across ? columns : 1;
+            var rises = new Dictionary<int, double>();
+            foreach (int index in samples)
+            {
+                int first = Neighbour(index, -step), last = Neighbour(index, step);
+                double change = 1 / depth[last] - 1 / depth[first];
+                if (Math.Abs(change) > 1e-9) { rises[index] = (grid[last] - grid[first]) / change; }
+            }
+            if (rises.Count == 0) { return samples; }
+            // The nearest cells are the surest ground. All cells count too: water near the aircraft can read as sky.
+            double ground = Math.Max(Rise(rises.Keys.OrderBy(index => depth[index]).Take(Math.Max(MinimumGroundCells,
+                rises.Count / 3)), .5), Rise(rises.Keys, .6));
+            return rises.Keys.Where(index => rises[index] >= GroundRiseShare * ground).ToList();
+
+            double Rise(IEnumerable<int> cells, double share)
+            {
+                var sorted = cells.Select(index => rises[index]).OrderBy(rise => rise).ToList();
+                return sorted[(int)(sorted.Count * share)];
+            }
+            int Neighbour(int index, int offset) => known.Contains(index + offset) &&
+                (offset * offset != 1 || (index + offset) / columns == index / columns) ? index + offset : index;
+        }
+
         // Inverse depth by which the pooled reading of a ground cell is nearer than its centre, for a camera 1 m above
         // the ground. Inverse ground depth is linear in the image, so it is the same for all cells. Left in the range of
         // an object, it makes a trunk 30 m away read 6 m too far at 4 m height.
@@ -191,7 +231,10 @@ namespace NOMAD.MissionPlanner
         private static double FarGround(float[] grid, List<int> samples, double[] groundDepth, double scale,
             double shift, bool[] airframe)
         {
-            var values = samples.Select(index => grid[index]).OrderBy(value => value).ToList();
+            // Water that reads as sky is far beyond the fitted ground: it is not the far ground.
+            var values = samples.Where(index => (1 + GroundTolerance) * (grid[index] - shift) >= scale / groundDepth[index])
+                .Select(index => grid[index]).OrderBy(value => value).ToList();
+            if (values.Count == 0) { return double.PositiveInfinity; }
             double gate = values[values.Count / 10];
             var far = new List<float>();
             foreach (int index in samples)
@@ -222,6 +265,7 @@ namespace NOMAD.MissionPlanner
         {
             scale = shift = 0; used = 0;
             var current = samples;
+            double limit = 0;
             for (int pass = 0; pass < 3; pass++)
             {
                 if (current.Count < MinimumGroundCells) { return false; }
@@ -238,11 +282,14 @@ namespace NOMAD.MissionPlanner
                 if (!GeoMath.Finite(scale) || !GeoMath.Finite(shift) || scale <= 0) { return false; }
                 double s = scale, b = shift;
                 var residuals = current.Select(index => Math.Abs(grid[index] - (s / depth[index] + b))).OrderBy(r => r).ToArray();
-                double limit = Math.Max(3 * residuals[residuals.Length / 2], 1e-6);
+                limit = Math.Max(3 * residuals[residuals.Length / 2], 1e-6);
                 current = current.Where(index => Math.Abs(grid[index] - (s / depth[index] + b)) <= limit).ToList();
             }
             used = current.Count;
-            return used >= MinimumGroundCells;
+            if (used < MinimumGroundCells) { return false; }
+            // Cells of a wall that fills the view all read the same: their noise alone must not give a scale.
+            double range = current.Max(index => 1 / depth[index]) - current.Min(index => 1 / depth[index]);
+            return limit <= scale * range / 2;
         }
 
         private static double Wrap360(double degrees) => ((degrees % 360) + 360) % 360;

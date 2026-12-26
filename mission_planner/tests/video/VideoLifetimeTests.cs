@@ -138,6 +138,7 @@ internal static partial class VideoLifetimeTests
             Run("geo snapshots in a live player: freeze, marks, Space, save and clear on change", GeoSnapshotsInPlayer);
             Run("geo snapshots: Save names a picture that was not written", GeoSnapshotLostPicture);
             Run("depth obstacle scale fit, sectors, vertical band and invalid scenes", DepthObstacleGeometry);
+            Run("depth obstacle range of a wide wall", DepthWideWalls);
             Run("depth far trunks at low and high altitude", DepthFarTrunks);
             Run("target follow law, standoff, feed-forward and velocity estimate", TargetFollowGeometry);
             Run("target velocity estimate of a noisy walker and a still target", TargetVelocityWalker);
