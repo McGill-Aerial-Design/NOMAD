@@ -63,7 +63,8 @@ A dispatched native helper may finish after Stop.
 
 The preview uses the normal decoder and cannot steer. To track through the normal
 controllers, copy the run's changing video URL into a calibrated simulation profile.
-Avoid competing UDP viewers. Headless SITL/last_letter supplies no camera.
+The URL serves one viewer at a time: close the preview first. A second connection is closed and
+the first one keeps its video. Headless SITL/last_letter supplies no camera.
 **Show Gazebo** requires WSLg GUI/OpenGL readiness. If its context fails, disabling
 the GUI may permit server-rendered video; that does not repair the driver path.
 Inspect **Open logs** for startup diagnostics and incomplete cleanup.

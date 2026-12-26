@@ -581,16 +581,33 @@ def test_rtp_bridge_preserves_datagram_and_stops(tooling):
     assert relay.stats["udp_receive_buffer"] > 212992
 
 
-def test_rtp_bridge_rejects_non_rtp(tooling):
+def test_rtp_bridge_skips_non_rtp_and_a_second_viewer(tooling):
     relay = tooling("rtp_relay").RtpRelay(udp_port=0, tcp_port=0)
+    packet = bytes([0x80, 96]) + bytes(10) + b"owned pixels"
     try:
-        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sender:
+        with (
+            socket.create_connection(relay.server.getsockname(), timeout=1) as first,
+            socket.create_connection(relay.server.getsockname(), timeout=1) as second,
+            socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sender,
+        ):
+            assert second.recv(1) == b"", "The second viewer must be closed"
             sender.sendto(b"not RTP data", relay.udp.getsockname())
-        deadline = time.monotonic() + 1
-        while relay.stats["error"] is None and time.monotonic() < deadline:
-            time.sleep(0.005)
-        assert relay.stats["error"] == "Unexpected RTP packet format"
-        assert relay.stats["forwarded"] == 0
+            sender.sendto(packet, relay.udp.getsockname())
+            first.settimeout(1)
+            assert first.recv(2) == struct.pack("!H", len(packet))
+            assert first.recv(len(packet)) == packet
+            # A browser on the port asks first; a video viewer only reads.
+            first.sendall(b"GET / HTTP/1.1")
+            try:
+                closed = first.recv(1) == b""
+            except ConnectionError:
+                closed = True
+            assert closed, "A client that sends data must be closed"
+            with socket.create_connection(relay.server.getsockname(), timeout=1) as viewer:
+                sender.sendto(packet, relay.udp.getsockname())
+                assert viewer.recv(2) == struct.pack("!H", len(packet))
+        assert relay.stats["error"] is None and relay.thread.is_alive()
+        assert relay.stats["dropped_malformed"] == 1 and relay.stats["rejected_viewers"] == 2
     finally:
         relay.close()
 

@@ -411,7 +411,7 @@ def main():
         result["world"] = world
         print(json.dumps(ready), flush=True)
         deadline = time.monotonic() + args.duration_seconds
-        next_size_check = 0
+        next_size_check, rejected_viewers = 0, 0
         plan = (world or {}).get("wildlife")
         herd = Herd(plan) if plan and plan["deer"] else None
         last_step, result["wildlife_rejected"] = time.monotonic(), 0
@@ -430,6 +430,9 @@ def main():
                         raise RuntimeError(name + " exited; inspect the session logs")
             if relay and relay.stats["error"]:
                 raise RuntimeError("Video relay: " + str(relay.stats["error"]))
+            if relay and relay.stats["rejected_viewers"] and not rejected_viewers:
+                rejected_viewers = relay.stats["rejected_viewers"]
+                print("Video: closed a second connection; it has one viewer at a time.", file=sys.stderr, flush=True)
             if time.monotonic() >= next_size_check:
                 if sum(p.stat().st_size for p in run.rglob("*") if p.is_file()) > 1024**3:
                     raise RuntimeError("Session artifacts exceeded 1 GiB")
