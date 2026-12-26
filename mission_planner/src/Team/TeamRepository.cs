@@ -58,11 +58,10 @@ namespace NOMAD.MissionPlanner
         }
 
         // Profiles and flight positions are private. If anyone can read the repository without a sign-in, stop.
-        private async Task RequirePrivateAsync(CancellationToken token)
+        internal async Task RequirePrivateAsync(CancellationToken token)
         {
-            var anonymous = await TeamGit.RunAsync(Path.GetTempPath(), false, QueryLimit, token,
-                "-c", "credential.helper=", "-c", "core.askPass=", "ls-remote", "--heads", "--",
-                    _address).ConfigureAwait(false);
+            var anonymous = await TeamGit.RunAnonymousAsync(QueryLimit, token, "ls-remote", "--heads", "--",
+                _address).ConfigureAwait(false);
             if (anonymous.Ok)
             { throw new InvalidOperationException("This repository is public. Use a private repository."); }
             if (!anonymous.Error.Contains("could not read Username") &&

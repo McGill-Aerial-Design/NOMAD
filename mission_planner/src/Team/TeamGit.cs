@@ -32,9 +32,44 @@ namespace NOMAD.MissionPlanner
 
         private static readonly string[] NoWindows = { "-c", "core.askPass=", "-c", "credential.interactive=never" };
 
+        // The Git settings of this computer that reach a server but do not sign in.
+        private static readonly string[] ConnectionSettings =
+        { "proxy", "proxyauthmethod", "proxysslcainfo", "sslbackend", "sslcainfo", "sslcapath", "sslverify", "sslversion",
+            "schannelcheckrevoke", "schannelusesslcainfo", "version" };
+
         // An operator who clicks a button can sign in. Background work must not open a window.
-        internal static async Task<GitResult> RunAsync(string directory, bool canSignIn, TimeSpan limit,
-            CancellationToken token, params string[] arguments)
+        internal static Task<GitResult> RunAsync(string directory, bool canSignIn, TimeSpan limit,
+            CancellationToken token, params string[] arguments) =>
+            RunAsync(directory, canSignIn, null, limit, token, arguments);
+
+        // Git can sign in with a header, a different address or a .netrc file from the settings of this computer. This run
+        // has an empty home and only the connection settings.
+        internal static async Task<GitResult> RunAnonymousAsync(TimeSpan limit, CancellationToken token,
+            params string[] arguments)
+        {
+            string home = Path.Combine(Path.GetTempPath(), "nomad-no-home-" + Guid.NewGuid().ToString("N"));
+            var environment = new Dictionary<string, string> { ["HOME"] = home, ["XDG_CONFIG_HOME"] = home,
+                ["GIT_CONFIG_GLOBAL"] = Path.Combine(home, "gitconfig"), ["GIT_CONFIG_NOSYSTEM"] = "1" };
+            var settings = await RunAsync(Path.GetTempPath(), false, limit, token, "config", "--null", "--list")
+                .ConfigureAwait(false);
+            int count = 0;
+            foreach (string setting in settings.Output.Split('\0'))
+            {
+                var parts = setting.Split(new[] { '\n' }, 2);
+                if (!parts[0].StartsWith("http.", StringComparison.Ordinal) ||
+                    !ConnectionSettings.Contains(parts[0].Substring(parts[0].LastIndexOf('.') + 1))) { continue; }
+                // Not on the command line, because the address of a proxy can have a password.
+                environment["GIT_CONFIG_KEY_" + count] = parts[0];
+                environment["GIT_CONFIG_VALUE_" + count] = parts.Length > 1 ? parts[1] : "true";
+                count++;
+            }
+            environment["GIT_CONFIG_COUNT"] = count.ToString();
+            return await RunAsync(Path.GetTempPath(), false, environment, limit, token,
+                new[] { "-c", "credential.helper=" }.Concat(arguments).ToArray()).ConfigureAwait(false);
+        }
+
+        private static async Task<GitResult> RunAsync(string directory, bool canSignIn,
+            Dictionary<string, string> environment, TimeSpan limit, CancellationToken token, string[] arguments)
         {
             token.ThrowIfCancellationRequested();
             var start = new ProcessStartInfo("git", string.Join(" ",
@@ -49,6 +84,8 @@ namespace NOMAD.MissionPlanner
             start.EnvironmentVariables["GIT_TERMINAL_PROMPT"] = "0";
             start.EnvironmentVariables["GCM_INTERACTIVE"] = canSignIn ? "auto" : "never";
             start.EnvironmentVariables["LC_ALL"] = "C";
+            foreach (var pair in environment ?? new Dictionary<string, string>())
+            { start.EnvironmentVariables[pair.Key] = pair.Value; }
             using (var job = new OwnedProcessJob())
             using (var process = new Process { StartInfo = start })
             {
