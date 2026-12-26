@@ -57,6 +57,8 @@ aircraft and still gets data keeps its place for 30 s, because its commands can 
 | No aircraft, and no other link has one | No | Critical | Keeps the link |
 | No aircraft, but the operator selected the link | No | Critical or Disconnected | Keeps the link |
 
+The loss is the share of missing frames in the last 15 s, from the gaps in the sequence numbers.
+
 The operator sees "lost the aircraft" or "Aircraft not heard" in a notice. After a new selection, the notices start again.
 The router goes back to the preferred link when that link has the aircraft and a health of Fair or better for 10 s.
 Parameter requests stay on one link for 4 s. They leave it earlier if only the active link has the aircraft.

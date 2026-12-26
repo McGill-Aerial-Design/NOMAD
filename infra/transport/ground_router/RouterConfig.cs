@@ -37,7 +37,7 @@ namespace NOMAD.MissionPlanner
         public LinkHealth Health = LinkHealth.Disconnected;
 
         public double LatencyMs;          // smoothed heartbeat-interval deviation, not RF round-trip latency
-        public double PacketLossPercent;  // from sequence-number gaps
+        public double PacketLossPercent;  // from sequence-number gaps in the last 15 s
         public double DataRateBps;        // EMA of received bytes/sec
 
         public long FramesReceived;

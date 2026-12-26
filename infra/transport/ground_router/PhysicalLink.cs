@@ -19,7 +19,12 @@ namespace NOMAD.MissionPlanner
         internal MavlinkFrameParser Parser = new MavlinkFrameParser();
         internal readonly System.Collections.Generic.Dictionary<int, byte> Sequences =
             new System.Collections.Generic.Dictionary<int, byte>();
-        internal long Seen, Lost, PreviousBytes;
+        internal long PreviousBytes;
+        // The loss is for this time only, so that the health shows the link as it is now and not the average of the flight.
+        private const double LossSeconds = 15;
+        // One entry for each second: its start, the frames that came and the frames that did not.
+        private readonly System.Collections.Generic.List<(double At, int Seen, int Lost)> _loss =
+            new System.Collections.Generic.List<(double At, int Seen, int Lost)>();
         internal double HealthySince = RouterClock.Unset, LastAttempt = RouterClock.Unset;
         internal double LastPacket = RouterClock.Unset, LastHeartbeat = RouterClock.Unset;
         // For each aircraft (system ID): the time of the last frame of its autopilot on this link.
@@ -51,6 +56,22 @@ namespace NOMAD.MissionPlanner
                 Transport = config.Transport, Enabled = config.Enabled,
                 Endpoint = config.Transport == "COM" ? config.Device : config.Transport + ":" + config.Port };
         }
+
+        internal void CountFrame(int lost, double now)
+        {
+            int last = _loss.Count - 1;
+            if (last < 0 || now - _loss[last].At >= 1) { _loss.Add((now, 1, lost)); return; }
+            _loss[last] = (_loss[last].At, _loss[last].Seen + 1, _loss[last].Lost + lost);
+        }
+
+        internal double LossPercent(double now)
+        {
+            _loss.RemoveAll(second => now - second.At >= LossSeconds);
+            double lost = _loss.Sum(second => second.Lost);
+            return lost == 0 ? 0 : lost * 100 / (lost + _loss.Sum(second => second.Seen));
+        }
+
+        internal void ClearLoss() { _loss.Clear(); }
 
         internal void Open(double now)
         {

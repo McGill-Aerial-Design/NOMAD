@@ -41,7 +41,7 @@ namespace NOMAD.MissionPlanner
             link.LastPacket = now;
             s.IsConnected = true;
             s.FramesReceived++;
-            UpdateSequence(link, frame);
+            UpdateSequence(link, frame, now);
             UpdateFrameMetrics(link, frame, now);
             ForwardInbound(link, frame, now);
         }
@@ -135,7 +135,7 @@ namespace NOMAD.MissionPlanner
             _nextSweep = now + .250;
         }
 
-        private static void UpdateSequence(PhysicalLink link, MavlinkFrame frame)
+        private static void UpdateSequence(PhysicalLink link, MavlinkFrame frame, double now)
         {
             int key = (frame.Sysid << 8) | frame.Compid;
             if (link.Sequences.TryGetValue(key, out var previous))
@@ -145,12 +145,10 @@ namespace NOMAD.MissionPlanner
                 {
                     return;
                 }
-                link.Seen++;
-                link.Lost += delta - 1;
+                link.CountFrame(delta - 1, now);
             }
             link.Sequences[key] = frame.Seq;
-            long total = link.Seen + link.Lost;
-            link.Stats.PacketLossPercent = total == 0 ? 0 : link.Lost * 100.0 / total;
+            link.Stats.PacketLossPercent = link.LossPercent(now);
         }
 
         private static bool IsParameter(MavlinkFrame frame) =>
@@ -264,6 +262,7 @@ namespace NOMAD.MissionPlanner
                 double rate = (s.BytesReceived - link.PreviousBytes) / Math.Max(.001, (now - _lastTick));
                 s.DataRateBps = s.DataRateBps * .6 + rate * .4;
                 link.PreviousBytes = s.BytesReceived;
+                s.PacketLossPercent = link.LossPercent(now);
                 s.IsConnected = Usable(link, now);
                 s.IsHeard = HasAircraft(link, now);
                 ClassifyHealth(s, now - link.LastPacket, now - link.LastHeartbeat);
