@@ -127,6 +127,7 @@ internal static partial class VideoLifetimeTests
             Run("servo visual feedback centers a delayed PWM plant through motion and turns", ServoTrackingResponse);
             Run("servo position feedback settles faster than the previous angular-rate integrator", ServoTrackingStepResponse);
             Run("servo feedback bounds acceleration, travel, windup and reset", ServoTrackingLimitsAndReset);
+            Run("servo yaw rests on a still target straight below", ServoTrackingStraightDown);
             Run("ground anchor geometry, dateline, mirrored rays and invalidation", GroundProjectionGeometry);
             Run("ground projection to a target height round-trips and removes raised-surface error",
                 GroundProjectionTargetHeight);

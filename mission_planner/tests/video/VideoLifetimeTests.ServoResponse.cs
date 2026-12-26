@@ -103,6 +103,44 @@ internal static partial class VideoLifetimeTests
         Console.WriteLine($"  Servo PWM plant: {cases} moving/turning cases; worst settled image error={worstSettled:P2}");
     }
 
+    // At straight down, a still target in the middle has no direction. One pixel of noise must not turn the camera.
+    private static void ServoTrackingStraightDown()
+    {
+        foreach (int maximumRate in new[] { 10, 30, 60 })
+        foreach (var target in new[] { (Bearing: 0.0, Pitch: -90.0), (Bearing: 0.0, Pitch: -89.0),
+            (Bearing: 70.0, Pitch: -80.0), (Bearing: 180.0, Pitch: -80.0) })
+        {
+            var profile = ServoResponseProfile();
+            profile.TrackingMaxRateDegSec = maximumRate;
+            profile.YawMinDeg = -180; profile.YawMaxDeg = 180;
+            profile.ServoGimbalAxes.ForEach(axis => { axis.MinimumAngleDeg = -180; axis.MaximumAngleDeg = 180; });
+            var controller = new ServoTrackingController();
+            var noise = new Random(1);
+            var poses = new List<PointF>();
+            float pitch = -90, yaw = 0;
+            double turned = 0, error = 0;
+            const int frames = 1800, settling = 900;
+            for (int frame = 0; frame < frames; frame++)
+            {
+                poses.Add(new PointF(pitch, yaw));
+                var seen = poses[Math.Max(0, frame - 6)]; // 200 ms ago
+                var region = TrackingRegion(ProjectTrackingRay(seen.X, seen.Y, target.Bearing, target.Pitch));
+                region.X += (float)(noise.NextDouble() * 2 - 1); region.Y += (float)(noise.NextDouble() * 2 - 1);
+                float before = yaw;
+                Check(controller.TryStep(profile, TrackingImageSize, region, pitch, yaw, 1.0 / 30, out pitch, out yaw),
+                    "Servo feedback rejected a target below the aircraft");
+                if (frame < settling) { continue; }
+                turned += Math.Abs(yaw - before);
+                var actual = ProjectTrackingRay(pitch, yaw, target.Bearing, target.Pitch);
+                error = Math.Max(error, Math.Max(Math.Abs(actual.X), Math.Abs(actual.Y)));
+            }
+            double speed = turned / ((frames - settling) / 30.0);
+            string diagnostic = $"rate={maximumRate}, bearing={target.Bearing}, pitch={target.Pitch}, " +
+                $"yaw speed={speed:F2} deg/s, image error={error:F3}";
+            Check(speed < 1 && error < .03, "Servo yaw turned for a still target below the aircraft: " + diagnostic);
+        }
+    }
+
     private static VideoInputProfile ServoResponseProfile() => new VideoInputProfile
     {
         TrackingCalibrated = true, TrackingMaxRateDegSec = 60,

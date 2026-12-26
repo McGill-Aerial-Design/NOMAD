@@ -8,6 +8,7 @@ namespace NOMAD.MissionPlanner
     // Visual feedback controls position setpoints; neither PWM nor submitted angles measure the servo shaft.
     internal struct ServoTrackingController
     {
+        private const double MaximumYawRatio = 3;
         private Axis _pitch, _yaw;
 
         internal bool TryStep(VideoInputProfile calibration, Size image, PointF target,
@@ -24,6 +25,12 @@ namespace NOMAD.MissionPlanner
             var pitchAxis = calibration.ServoGimbalAxes.FirstOrDefault(axis => axis.Axis == "Pitch");
             var yawAxis = calibration.ServoGimbalAxes.FirstOrDefault(axis => axis.Axis == "Yaw");
             if (pitchAxis == null && yawAxis == null) { return false; }
+            // Near straight down, the noise of one pixel can turn the yaw error by 180 degrees. Yaw in proportion to the
+            // distance in the picture. The limit does not change the yaw error at pitch angles above -70 degrees.
+            double focal = image.Width / (2 * Math.Tan(calibration.HorizontalFovDeg * Math.PI / 360));
+            double x = (target.X - image.Width / 2.0) / focal, y = (target.Y - image.Height / 2.0) / focal;
+            double limit = MaximumYawRatio * Math.Atan(Math.Sqrt(x * x + y * y)) * 180 / Math.PI;
+            yawError = Math.Max(-limit, Math.Min(limit, yawError));
             // A late frame cannot release a large catch-up position step.
             double elapsed = Math.Min(dt, .1);
             double delay = calibration.SteeringDelayMs / 1000.0;
