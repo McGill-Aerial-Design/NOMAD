@@ -131,6 +131,8 @@ def linux_build(tmp_path):
         "build/last-letter",
         "build/gazebo-plugin/CMakeCache.txt",
         "build/gazebo-plugin/CMakeFiles",
+        "build/nomad-test-system/CMakeCache.txt",
+        "build/nomad-test-system/CMakeFiles",
         "sources/ardupilot/build",
         "logs/python-packages.txt",
         "logs/ap-configure.log",
@@ -190,6 +192,20 @@ def test_linux_build_accepts_contained_output_links_and_canonical_workspace(linu
     assert result.returncode == 91, result.stdout + result.stderr
     assert "Fixture reached cmake" in result.stdout
     assert "Build output escapes" not in result.stderr
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux build")
+def test_linux_build_drops_the_cache_of_another_checkout(linux_build):
+    script, workspace, environment = linux_build
+    outputs = [workspace / "build" / name for name in ("gazebo-plugin", "nomad-test-system")]
+    for output in outputs:
+        (output / "CMakeFiles").mkdir(parents=True)
+        (output / "CMakeCache.txt").write_text("CMAKE_HOME_DIRECTORY:INTERNAL=/another/checkout\n")
+    result = subprocess.run(
+        ["bash", str(script), str(workspace), "gazebo"], env=environment, capture_output=True, text=True, timeout=10
+    )
+    assert "Fixture reached cmake" in result.stdout, result.stdout + result.stderr
+    assert [path for output in outputs for path in output.iterdir()] == []
 
 
 @pytest.mark.parametrize("rate", [True, 0, 500, 400.0])

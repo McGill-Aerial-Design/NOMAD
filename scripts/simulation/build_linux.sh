@@ -9,6 +9,7 @@ bash "$script_dir/prepare_linux.sh" "$sim_root" --check
 sim_root=$(realpath -- "$sim_root")
 for output in build logs python cache/pip build/ardupilot_gazebo-patched build/gazebo-plugin \
     build/nomad-test-system build/last-letter build/gazebo-plugin/CMakeCache.txt build/gazebo-plugin/CMakeFiles \
+    build/nomad-test-system/CMakeCache.txt build/nomad-test-system/CMakeFiles \
     sources/ardupilot/build logs/python-packages.txt logs/ap-configure.log logs/ap-build.log logs/ap-plane-build.log \
     logs/ardupilot.sha256 logs/ardupilot-build.json logs/gazebo-configure.log logs/gazebo-build.log \
     logs/ardupilot_gazebo-build.json logs/nomad-test-system-build.json logs/last-letter-configure.log \
@@ -58,7 +59,10 @@ case "$target" in
         for patch_file in "$script_dir"/patches/ardupilot_gazebo-*.patch; do
             patch -d "$patched" -p1 --forward --batch < "$patch_file"
         done
-        rm -rf -- "$sim_root/build/gazebo-plugin/CMakeCache.txt" "$sim_root/build/gazebo-plugin/CMakeFiles"
+        # CMake refuses a cache from another source folder, like a second checkout with the same workspace.
+        for output in gazebo-plugin nomad-test-system; do
+            rm -rf -- "$sim_root/build/$output/CMakeCache.txt" "$sim_root/build/$output/CMakeFiles"
+        done
         cmake -S "$patched" -B "$sim_root/build/gazebo-plugin" \
             -DCMAKE_BUILD_TYPE=RelWithDebInfo 2>&1 | tee "$sim_root/logs/gazebo-configure.log"
         cmake --build "$sim_root/build/gazebo-plugin" --parallel 4 2>&1 | tee "$sim_root/logs/gazebo-build.log"
