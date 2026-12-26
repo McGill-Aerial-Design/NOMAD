@@ -652,6 +652,9 @@ Limits:
   In the video gate (fixture depth model, 30 FPS), the first point reached the MAVLink connection 110–145 ms after the
   first frame that showed the obstacle. The real depth model adds about 22 ms.
   Camera, link and video decoding delay come before this.
+- The scale comes from the level ground in view. A wall, building or tree line does not change it.
+  When one is so near that only a strip of ground shows before it, NOMAD makes no scan. It keeps each confirmed obstacle
+  for 10 s, and fly follow and fly to here hold.
 - In the rendered simulation, the scale fit puts level ground within -3% to +8% of its true distance.
   Upright objects read from 20% too near (a trunk at 6 m) to 15% too far (trunks at 18 m to 28 m).
   The depth model causes this error, so a better fit cannot remove it. Real camera frames are not measured.
