@@ -234,6 +234,8 @@ internal static partial class VideoLifetimeTests
             Run("an error in the update of a command gives a notification with its end", CommandUpdateErrors);
             Run("planned path overlay: ground ribbon, obstacle columns and epoch", PlannedPathOverlay);
             Run("obstacle columns fade with the age of their cell", ObstacleColumnsFadeByAge);
+            Run("a close obstacle column stays when the camera looks down", CloseColumnStaysWhenTheCameraLooksDown);
+            Run("an obstacle column behind the camera is cut at the view", ColumnEndsAreCutAtTheView);
             Run("route ribbon splits where the path leaves the view", RouteRibbonSplitsAtGaps);
             Run("path planner forest benchmark", PathPlannerBenchmark);
             Run("path planner on ArduCopter SITL", PathPlannerSitl);

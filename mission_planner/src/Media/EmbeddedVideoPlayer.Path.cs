@@ -53,23 +53,23 @@ namespace NOMAD.MissionPlanner
             if (!map.TryLocal(route.Epoch, camera.Latitude, camera.Longitude,
                 camera.AltitudeMslMeters - camera.HomeAltitudeMslMeters, out double east, out double north,
                 out double up)) { return false; }
-            WpfPoint? Pixel(double pointEast, double pointNorth, double height)
-            {
-                if (!GroundProjection.TryProject(calibration, image, camera, pointNorth - north, pointEast - east,
-                    up - height, out PointF pixel)) { return null; }
-                return At(area.X + pixel.X * area.Width / image.Width, area.Y + pixel.Y * area.Height / image.Height);
-            }
+            WpfPoint Shown(PointF pixel) =>
+                At(area.X + pixel.X * area.Width / image.Width, area.Y + pixel.Y * area.Height / image.Height);
+            WpfPoint? Pixel(double pointEast, double pointNorth, double height) =>
+                GroundProjection.TryProject(calibration, image, camera, pointNorth - north, pointEast - east,
+                    up - height, out PointF pixel) ? Shown(pixel) : (WpfPoint?)null;
             graphics.PushClip(new Media.RectangleGeometry(ToRect(area)));
             foreach (var cell in map.ObstaclesWithAge(east, north, PathPlanner.RadiusMeters, seconds))
             {
-                var bottom = Pixel(cell[0], cell[1], cell[3]);
-                var top = Pixel(cell[0], cell[1], cell[2]);
-                if (bottom == null || top == null) { continue; }
+                // A camera that looks down has the top of a close, tall obstacle behind it: the part in front stays.
+                if (!GroundProjection.TryProjectColumn(calibration, image, camera, cell[1] - north, cell[0] - east,
+                    up - cell[3], up - cell[2], out PointF foot, out PointF head)) { continue; }
+                WpfPoint bottom = Shown(foot), top = Shown(head);
                 bool bounds = RouteDistance(route.EastNorth, cell[0], cell[1]) <= PathPlanner.ComfortMeters;
                 // An older cell fades, so a column seen just now stands out from one seen seconds ago.
                 graphics.PushOpacity(ColumnOpacity(cell[4]));
-                graphics.DrawLine(ColumnHalo, bottom.Value, top.Value);
-                graphics.DrawLine(bounds ? ColumnNear : ColumnFar, bottom.Value, top.Value);
+                graphics.DrawLine(ColumnHalo, bottom, top);
+                graphics.DrawLine(bounds ? ColumnNear : ColumnFar, bottom, top);
                 graphics.Pop();
             }
             PaintRibbon(graphics, Ribbon(route.EastNorth, camera.GroundHeightAboveHomeMeters, Pixel));
