@@ -139,7 +139,7 @@ internal static partial class VideoLifetimeTests
                 // The video fails during the write: its text stays.
                 var label = GetField<Label>(player, "_lblStatus");
                 pipeline.Frames.CompleteAdding(); // The next read fails.
-                WaitUi(() => { Tick(player); return label.Text.StartsWith("Error: "); }, "the error of the stream");
+                WaitUi(() => { Tick(player); return label.Text == VideoReconnect.Lost; }, "the loss of the stream");
                 string stopped = label.Text;
                 disk.Set();
                 foreach (var task in waiting) { Check(File.Exists(WaitUi(task, "a waiting snapshot")), "A waiting snapshot has no file"); }

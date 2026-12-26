@@ -11,6 +11,7 @@ namespace NOMAD.MissionPlanner
     {
         private long _playbackRevision;
         private volatile bool _playbackRequested;
+        private readonly VideoReconnect _reconnect = new VideoReconnect();
         private string BuildGStreamerPipeline()
         {
             return VideoPipeline.Build(_input);
@@ -21,11 +22,21 @@ namespace NOMAD.MissionPlanner
             ValidateUiThread();
             if (IsDisposed || _session.State == VideoState.Disposed) { return; }
             _playbackRequested = true; ShowPlaybackButton();
+            _reconnect.Reset();
             long revision = Interlocked.Increment(ref _playbackRevision);
             _ = StartWhenReadyAsync(revision);
         }
 
-        private async Task StartWhenReadyAsync(long revision)
+        // The operator still wants the video that ended. Stop and a change of the input give a new revision, and then this
+        // start does nothing.
+        private async Task ReconnectAsync(TimeSpan wait)
+        {
+            long revision = Volatile.Read(ref _playbackRevision);
+            await Task.Delay(wait);
+            await StartWhenReadyAsync(revision, true);
+        }
+
+        private async Task StartWhenReadyAsync(long revision, bool reconnect = false)
         {
             try
             {
@@ -37,6 +48,7 @@ namespace NOMAD.MissionPlanner
                 if (_session.Start(BuildGStreamerPipeline(), VideoPipeline.ShareKey(_input)))
                 {
                     _frameTimer.Start();
+                    if (reconnect) { return; } // The text of the lost video stays until the first picture.
                     _lblStatus.Text = "Connecting…";
                     _lblStatus.Foreground = WpfTheme.Warning;
                 }

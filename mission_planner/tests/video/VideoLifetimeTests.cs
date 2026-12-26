@@ -280,6 +280,9 @@ internal static partial class VideoLifetimeTests
             Run("frame display cost 1920x1080", FrameDisplayCost);
             Run("frame pixels reach the surface, reuse one bitmap and clear on stop", FramePixelsReachSurface);
             Run("HUD disposal and plugin exit", HudAndPluginShutdown);
+            Run("lost HUD video starts again until stop", HudReconnect);
+            Run("lost video starts again until stop", PlayerReconnect);
+            Run("only a video that played starts again", ReconnectRules);
             Run("disposed view and HUD subscriptions", DisposedSubscriptions);
             Run("background plugin cancellation", BackgroundShutdown);
             Run("already cancelled plugin token", AlreadyCancelledShutdown);
