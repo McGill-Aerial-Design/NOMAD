@@ -14,6 +14,7 @@ internal static partial class VisualTrackerTests
     {
         EfficientTamNumericParity();
         GpuTrackerSetting();
+        GpuCropSize();
         string model = Environment.GetEnvironmentVariable("NOMAD_TEST_TAM_MODEL");
         if (string.IsNullOrEmpty(model))
         {
@@ -100,6 +101,67 @@ internal static partial class VisualTrackerTests
             Check(tracker.CommittedFrames == 1, "Reselection kept the previous target's memory: " + tracker.CommittedFrames);
         }
         GpuSmallTurningObject(model);
+        GpuApproachedObject(model);
+    }
+
+    // A car that gets 14 times larger, from 50 px to 700 px wide, and moves across the picture.
+    private static void GpuApproachedObject(string model)
+    {
+        RectangleF Car(int frame)
+        {
+            float width = 50 * (float)Math.Pow(1.05, frame), x = 700 + frame * 6;
+            return new RectangleF(x - width / 2, 520 - width / 4, width, width / 2);
+        }
+        Bitmap Picture(Bitmap field, int frame)
+        {
+            var image = new Bitmap(field);
+            var car = Car(frame);
+            using (var graphics = Graphics.FromImage(image))
+            {
+                graphics.FillRectangle(Brushes.DarkRed, car.X, car.Y + car.Height * .3f, car.Width, car.Height * .5f);
+                graphics.FillRectangle(Brushes.Firebrick, car.X + car.Width * .2f, car.Y, car.Width * .55f, car.Height * .35f);
+                graphics.FillRectangle(Brushes.LightSteelBlue, car.X + car.Width * .25f, car.Y + car.Height * .06f,
+                    car.Width * .45f, car.Height * .2f);
+                foreach (float wheel in new[] { .1f, .7f })
+                {
+                    graphics.FillEllipse(Brushes.Black, car.X + car.Width * wheel, car.Y + car.Height * .6f,
+                        car.Width * .2f, car.Height * .4f);
+                }
+            }
+            return image;
+        }
+        using (var field = SmallObjectField())
+        using (var tracker = new EfficientTamVisualTracker(model, CancellationToken.None))
+        {
+            using (var first = Picture(field, 0)) { tracker.Initialize(first, Car(0), CancellationToken.None); }
+            int verified = 0;
+            for (int frame = 1; frame <= 54; frame++)
+            using (var image = Picture(field, frame))
+            {
+                var result = tracker.Update(image, CancellationToken.None);
+                if (!result.Found) { continue; }
+                verified++;
+                var truth = Car(frame);
+                var centre = new PointF(truth.X + truth.Width / 2, truth.Y + truth.Height / 2);
+                Check(PointDistance(result.AimPoint.Value, centre) <= Math.Max(8, truth.Width * .05) &&
+                    BoxOverlap(result.Bounds.Value, truth) >= .8,
+                    "GPU tracker did not grow with the target at frame " + frame + ": " + result.Bounds + " versus " + truth +
+                    "; " + tracker.LastDiagnostic);
+            }
+            Check(verified >= 51, "GPU tracker lost a target that gets larger: " + verified + "/54; " + tracker.LastDiagnostic);
+        }
+    }
+
+    // The crop grows with the target up to the short side of the picture, and goes back to its first size.
+    private static void GpuCropSize()
+    {
+        var image = new Size(1920, 1080);
+        foreach (var (width, height, side) in new[] { (50f, 25f, 256), (128f, 64f, 256), (341f, 170f, 682), (80f, 300f, 600),
+            (900f, 450f, 1080), (60f, 30f, 256) })
+        {
+            int crop = EfficientTamVisualTracker.CropSide(256, image, new RectangleF(800, 400, width, height));
+            Check(crop == side, "The crop for a " + width + " x " + height + " target is " + crop + " px, not " + side);
+        }
     }
 
     // Same sub-patch animal blob as the CPU case: whole-object centre and box while it turns side-on to head-on.
