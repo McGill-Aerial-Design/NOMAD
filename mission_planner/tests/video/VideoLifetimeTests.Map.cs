@@ -467,7 +467,7 @@ internal static partial class VideoLifetimeTests
         double latitude = MapHomeLatitude + 16.2 / 6378137 * 180 / Math.PI;
         var camera = new GroundCameraEstimate(epoch, latitude, MapHomeLongitude, 110, 100, -60, 0, 0, 1, "test", 0,
             MapHomeLatitude, MapHomeLongitude);
-        var route = new FollowRoute(epoch, 0, 0, new List<double[]> { new[] { 3.0, 16.2 }, new[] { 3.0, 30.0 } }, 0);
+        var route = new FollowRoute(epoch, 0, 0, new List<double[]> { new[] { 16.2, 3.0 }, new[] { 30.0, 3.0 } }, 0);
         var pixels = RoutePixels(route, map, 100.5, camera);
         var rows = Enumerable.Range(0, 480).Where(y => Enumerable.Range(310, 60).Any(x =>
         {
