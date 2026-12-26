@@ -3,6 +3,8 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Net;
+using System.Net.Sockets;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Threading;
@@ -49,6 +51,7 @@ internal static partial class TeamTests
         DamagedAircraftDoesNotStopTheOthers();
         Race();
         PublicOrUnreachableRepositoryStops();
+        SignInOfThisComputerIsNotPublic();
         InterruptedRunRecovers();
         SettingsFile();
         UnreadableSettings();
@@ -315,6 +318,78 @@ internal static partial class TeamTests
         Check(refused.Contains("exceeds the limit"), "The reason of the server was hidden: " + refused);
         string denied = TeamRepository.Explain(new GitResult { ExitCode = 128, Error = "fatal: unable to access 'https://github.com/a/b/': The requested URL returned error: 403" });
         Check(denied.Contains("ask for access"), "A missing right was not explained: " + denied);
+        // Newer Git versions say this in place of "could not read Username".
+        string signIn = TeamRepository.Explain(new GitResult { ExitCode = 128, Error = "fatal: unable to get password from user" });
+        Check(signIn.Contains("not signed in"), "A missing sign-in was not explained: " + signIn);
+    }
+
+    // A server that shows its repository only after a sign-in, as GitHub does for a private one.
+    private static void ServePrivate(TcpListener server, string commit)
+    {
+        while (true)
+        {
+            try
+            {
+                using (var client = server.AcceptTcpClient())
+                using (var stream = client.GetStream())
+                {
+                    var reader = new StreamReader(stream);
+                    string request = reader.ReadLine() ?? "", line;
+                    bool signedIn = false;
+                    while (!string.IsNullOrEmpty(line = reader.ReadLine()))
+                    { signedIn |= line.StartsWith("Authorization:", StringComparison.OrdinalIgnoreCase); }
+                    string body = request.Contains("/HEAD") ? "ref: refs/heads/main\n" : commit + "\trefs/heads/main\n";
+                    var answer = System.Text.Encoding.ASCII.GetBytes(signedIn
+                        ? "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nConnection: close\r\nContent-Length: " + body.Length + "\r\n\r\n" + body
+                        : "HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Basic realm=\"team\"\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
+                    stream.Write(answer, 0, answer.Length);
+                }
+            }
+            catch (IOException) { } // Git closed the connection.
+            catch (SocketException) { return; } // The test stopped the server.
+            catch (ObjectDisposedException) { return; }
+        }
+    }
+
+    private static void SignInOfThisComputerIsNotPublic()
+    {
+        string remote = NewRemote(), home = Path.Combine(_work, "home"), settings = Path.Combine(home, "gitconfig");
+        string oldSettings = Environment.GetEnvironmentVariable("GIT_CONFIG_GLOBAL"), oldHome = Environment.GetEnvironmentVariable("HOME");
+        Directory.CreateDirectory(home);
+        var server = new TcpListener(IPAddress.Loopback, 0);
+        server.Start();
+        string address = "http://127.0.0.1:" + ((IPEndPoint)server.LocalEndpoint).Port;
+        var serving = Task.Run(() => ServePrivate(server, Git(remote, "rev-parse", "HEAD")));
+        // Git on this computer reads the repository, but only with the sign-in in its settings.
+        void Private(string name, string text, string netrc = "", string at = null)
+        {
+            at = at ?? address + "/team/repository";
+            File.WriteAllText(settings, text);
+            foreach (string file in new[] { ".netrc", "_netrc" }) { File.WriteAllText(Path.Combine(home, file), netrc); }
+            Check(Git(_work, "ls-remote", "--heads", at).Contains("refs/heads/main"), name + ": the sign-in of the test does not work");
+            var repository = new TeamRepository(at, Path.Combine(_work, "private"), false, false, null);
+            var check = repository.RequirePrivateAsync(CancellationToken.None);
+            Check(Task.WhenAny(check, Task.Delay(60000)).GetAwaiter().GetResult() == check && check.Exception == null,
+                name + ": " + check.Exception?.GetBaseException().Message);
+        }
+        try
+        {
+            Environment.SetEnvironmentVariable("GIT_CONFIG_GLOBAL", settings);
+            Environment.SetEnvironmentVariable("HOME", home);
+            const string header = "[http]\n\textraHeader = Authorization: Basic cGlsb3Q6eA==\n";
+            Private("header", header);
+            Private("other address", "[url \"file:///" + remote.Replace('\\', '/') + "\"]\n\tinsteadOf = " + address + "/team/repository\n");
+            Private(".netrc", "", "machine 127.0.0.1 login pilot password x\n");
+            // Without the proxy of this computer, Git cannot find this server.
+            Private("proxy", header + "\tproxy = " + address + "\n", at: "http://team.invalid/team/repository");
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("GIT_CONFIG_GLOBAL", oldSettings);
+            Environment.SetEnvironmentVariable("HOME", oldHome);
+            server.Stop();
+        }
+        Check(serving.Wait(5000), "The test server did not stop");
     }
 
     private static void InterruptedRunRecovers()

@@ -58,17 +58,18 @@ namespace NOMAD.MissionPlanner
         }
 
         // Profiles and flight positions are private. If anyone can read the repository without a sign-in, stop.
-        private async Task RequirePrivateAsync(CancellationToken token)
+        internal async Task RequirePrivateAsync(CancellationToken token)
         {
-            var anonymous = await TeamGit.RunAsync(Path.GetTempPath(), false, QueryLimit, token,
-                "-c", "credential.helper=", "-c", "core.askPass=", "ls-remote", "--heads", "--",
-                    _address).ConfigureAwait(false);
+            var anonymous = await TeamGit.RunAnonymousAsync(QueryLimit, token, "ls-remote", "--heads", "--",
+                _address).ConfigureAwait(false);
             if (anonymous.Ok)
             { throw new InvalidOperationException("This repository is public. Use a private repository."); }
-            if (!anonymous.Error.Contains("could not read Username") &&
-                !anonymous.Error.Contains("Authentication failed"))
-            { throw new IOException(Explain(anonymous)); }
+            if (!NeedsSignIn(anonymous.Error)) { throw new IOException(Explain(anonymous)); }
         }
+
+        // The second text is from newer Git versions when they must not open a window.
+        private static bool NeedsSignIn(string error) => error.Contains("could not read Username") ||
+            error.Contains("unable to get password from user") || error.Contains("Authentication failed");
 
         internal async Task TestAsync(CancellationToken token)
         {
@@ -195,8 +196,7 @@ namespace NOMAD.MissionPlanner
             if (error.Contains("Could not resolve host") || error.Contains("Failed to connect") ||
                 error.Contains("timed out"))
             { return "The team repository cannot be reached. Check the internet connection."; }
-            if (error.Contains("could not read Username") || error.Contains("Authentication failed") ||
-                error.Contains("terminal prompts disabled"))
+            if (NeedsSignIn(error) || error.Contains("terminal prompts disabled"))
             { return "Git is not signed in to the team repository. Open Team repositories and click Test."; }
             if (error.Contains("Repository not found") || error.Contains("returned error: 403"))
             { return "This account cannot use the team repository. Check the address and ask for access."; }
