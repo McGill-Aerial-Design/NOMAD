@@ -123,6 +123,40 @@ internal static partial class GroundRouterTests
         }
     }
 
+    private static void LossFollowsTheLink()
+    {
+        using (var fixture = new TimingRouter())
+        {
+            var stats = fixture.Links[0].Stats;
+            byte sequence = 0;
+            // Heartbeats at 4 Hz: each step of the sequence number above 1 is a loss.
+            void Fly(int seconds, byte step)
+            {
+                for (int i = 0; i < seconds * 4; i++)
+                {
+                    fixture.Clock.Seconds += .25;
+                    fixture.Receive(0, sequence += step);
+                    TimingCall(fixture.Router, "Tick", fixture.Clock.Seconds);
+                }
+            }
+            Fly(1200, 1);
+            CheckTimingEqual(stats.PacketLossPercent, 0, "a clean flight has no loss");
+            Fly(15, 2);
+            CheckTimingEqual(stats.PacketLossPercent, 50, "15 s after half of the frames stop, the loss is 50%");
+            Check(stats.Health == LinkHealth.Fair, "50% loss after a long clean flight is Fair: " + stats.Health);
+            Fly(15, 10);
+            CheckTimingEqual(stats.PacketLossPercent, 90, "the loss follows a link that gets worse");
+            Check(stats.Health == LinkHealth.Poor, "90% loss is Poor: " + stats.Health);
+            Fly(15, 1);
+            CheckTimingEqual(stats.PacketLossPercent, 0, "15 s after the link is good again, the loss is 0%");
+            Fly(1, 10);
+            Check(stats.PacketLossPercent > 0, "a new loss counts");
+            fixture.Clock.Seconds += 15;
+            TimingCall(fixture.Router, "Tick", fixture.Clock.Seconds);
+            CheckTimingEqual(stats.PacketLossPercent, 0, "a link without frames does not keep an old loss");
+        }
+    }
+
     private static void AircraftHeartbeats()
     {
         const byte quadrotor = 2, station = 6, companion = 18, gimbal = 26, ardupilot = 3, invalid = 8;
