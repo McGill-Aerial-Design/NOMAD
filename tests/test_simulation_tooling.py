@@ -148,6 +148,26 @@ def linux_build(tmp_path):
     return scripts / source.name, workspace, environment
 
 
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux build")
+@pytest.mark.parametrize("pip_works", [False, True])
+def test_linux_build_makes_a_new_venv_when_pip_is_missing(linux_build, pip_works):
+    script, workspace, environment = linux_build
+    interpreter = workspace / "python/bin/python"
+    interpreter.parent.mkdir(parents=True)
+    interpreter.write_text(
+        f'#!/usr/bin/env bash\n[[ "$*" = "-m pip --version" ]] && exit {int(not pip_works)}; exit 94\n'
+    )
+    python = script.parent.parent / "commands/python3"
+    python.write_text('#!/usr/bin/env bash\necho "Fixture: $*"; exit 95\n')
+    for path in (interpreter, python):
+        path.chmod(0o755)
+    result = subprocess.run(
+        ["bash", str(script), str(workspace), "ardupilot"], env=environment, capture_output=True, text=True, timeout=10
+    )
+    assert result.returncode == (94 if pip_works else 95), result.stdout + result.stderr
+    assert (f"Fixture: -m venv --clear {workspace}/python" in result.stdout) != pip_works
+
+
 @pytest.mark.skipif(sys.platform != "linux", reason="Linux build path containment")
 @pytest.mark.parametrize(
     "relative",
@@ -221,26 +241,6 @@ def test_linux_build_accepts_contained_output_links_and_canonical_workspace(linu
     assert result.returncode == 91, result.stdout + result.stderr
     assert "Fixture reached cmake" in result.stdout
     assert "Build output escapes" not in result.stderr
-
-
-@pytest.mark.skipif(sys.platform != "linux", reason="Linux build")
-@pytest.mark.parametrize("pip_works", [False, True])
-def test_linux_build_makes_a_new_venv_when_pip_is_missing(linux_build, pip_works):
-    script, workspace, environment = linux_build
-    interpreter = workspace / "python/bin/python"
-    interpreter.parent.mkdir(parents=True)
-    interpreter.write_text(
-        f'#!/usr/bin/env bash\n[[ "$*" = "-m pip --version" ]] && exit {int(not pip_works)}; exit 94\n'
-    )
-    python = script.parent.parent / "commands/python3"
-    python.write_text('#!/usr/bin/env bash\necho "Fixture: $*"; exit 95\n')
-    for path in (interpreter, python):
-        path.chmod(0o755)
-    result = subprocess.run(
-        ["bash", str(script), str(workspace), "ardupilot"], env=environment, capture_output=True, text=True, timeout=10
-    )
-    assert result.returncode == (94 if pip_works else 95), result.stdout + result.stderr
-    assert (f"Fixture: -m venv --clear {workspace}/python" in result.stdout) != pip_works
 
 
 @pytest.mark.parametrize("rate", [True, 0, 500, 400.0])
