@@ -21,9 +21,12 @@ arming is blocked, so no flight runs on half-loaded filters.
 
 - `AFT_AUTO=1` is the same, but you do the reboot.
 - `AFT_AUTO=0` waits for `AFT_ACTION` after every flight: 1 applies, 2 accepts, 3 restores.
-- `AFT_ACTION=3` restores the last step, and `AFT_ACTION=4` starts over, in any mode.
+- `AFT_ACTION=3` restores the filters from before the last flight that flew new ones, and `AFT_ACTION=4` starts over,
+  in any mode. A step that was applied after that flight goes back too. The next flight with new filters accepts the
+  step before it.
 
-The session is stored in `aft_session.txt`: the phase, stage flags, baseline, pending change and backup.
+The session is stored in `aft_session.txt`: the phase, stage flags, baseline, pending change, its backup and the
+backup of the last step that flew.
 
 ## Stages (one step per hover)
 
@@ -145,6 +148,7 @@ python3 tools/ardupilot/auto_filter_tune/sitl_test.py --ardupilot ~/ardupilot
 | `esc_fft_harmonic` | FFT peak matched to the motor harmonics (SITL's equal harmonics can put it between two), no second bank |
 | `frame_resonance` | 120 Hz tone: FFT-driven second bank proposed |
 | `motor_imbalance` | Motor 1 at 80 % PWM: refused, filters unchanged |
+| `restore_flown_step` | `AFT_ACTION=3` after a low-pass step that passed: the previous low-pass is back, the notches stay |
 | `verify_fail_restores` | 45 Hz resonance added before verification: notch step fails, backup restored |
 | `no_esc_uses_fft` | No ESC telemetry: FFT-driven notch |
 | `short_hover_refused` | Too little steady hover: refused |
