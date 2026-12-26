@@ -11,6 +11,7 @@ import random
 import xml.etree.ElementTree as ET
 
 AREA_RADIUS_M = 60
+EDGE_TURN_M = 5  # a deer turns back this far inside the edge
 SPAWN_CLEAR_M = 15
 TREES, BOULDERS, DEER = 12, 10, 6
 WALK_SPEED_M_S = (1.1, 1.6)
@@ -20,12 +21,12 @@ DEER_Z_M = 0.015
 FOREST_TRUNK_HEIGHT_M = (14, 18)  # canopies start above 11.5 m: fly the corridor at 10 m or lower
 
 
-def _place(rng, count, radius_range, placed):
+def _place(rng, count, radius_range, placed, area=AREA_RADIUS_M):
     """Seeded positions inside the area, clear of the spawn point and of each other."""
     result = []
     while len(result) < count:
         radius = rng.uniform(*radius_range)
-        distance, angle = rng.uniform(SPAWN_CLEAR_M, AREA_RADIUS_M), rng.uniform(-math.pi, math.pi)
+        distance, angle = rng.uniform(SPAWN_CLEAR_M, area), rng.uniform(-math.pi, math.pi)
         x, y = distance * math.cos(angle), distance * math.sin(angle)
         if all(math.hypot(x - ox, y - oy) > radius + other + 6 for ox, oy, other in placed + result):
             result.append((x, y, radius))
@@ -73,7 +74,7 @@ def add(world, seed, deer_uri, deer_scale):
         _shape(link, "rock", "0 0 0 0 0 0", ("ellipsoid", {"radii": size}), "0.45 0.44 0.42")
     obstacles = [[x, y, canopy / 8] for x, y, canopy in trees] + [[x, y, radius] for x, y, radius in boulders]
     deer = []
-    for index, (x, y, _) in enumerate(_place(rng, DEER, (1, 1), trees + boulders)):
+    for index, (x, y, _) in enumerate(_place(rng, DEER, (1, 1), trees + boulders, AREA_RADIUS_M - EDGE_TURN_M)):
         name, heading = f"deer_{index:02d}", rng.uniform(-math.pi, math.pi)
         model = ET.SubElement(world, "model", name=name)
         ET.SubElement(model, "pose").text = f"{x:.3f} {y:.3f} {DEER_Z_M} 0 0 {heading:.4f}"
@@ -131,11 +132,16 @@ class Herd:
                     deer["goal"] = deer["heading"] + self._rng.uniform(-math.pi / 2, math.pi / 2)
                     deer["target_speed"], deer["timer"] = self._rng.uniform(*WALK_SPEED_M_S), self._rng.uniform(4, 12)
             goal = deer["goal"]
-            if math.hypot(deer["x"], deer["y"]) > self._radius - 5:
-                goal = math.atan2(-deer["y"], -deer["x"])
+            outward = math.atan2(deer["y"], deer["x"])
+            near_edge = math.hypot(deer["x"], deer["y"]) > self._radius - EDGE_TURN_M
+            if near_edge:
+                goal = outward + math.pi
             for ox, oy, radius in self._obstacles:
                 if math.hypot(deer["x"] - ox, deer["y"] - oy) < radius + OBSTACLE_CLEARANCE_M + 2:
                     goal = math.atan2(deer["y"] - oy, deer["x"] - ox)
+                    if near_edge and math.cos(goal - outward) > 0:
+                        # The way from the obstacle leaves the area: walk around it along the edge.
+                        goal = outward + math.copysign(math.pi / 2, math.sin(goal - outward))
             error = math.atan2(math.sin(goal - deer["heading"]), math.cos(goal - deer["heading"]))
             turn = TURN_RATE_RAD_S * seconds
             deer["heading"] += max(-turn, min(turn, error))
@@ -143,6 +149,9 @@ class Herd:
             deer["speed"] += max(-change, min(change, deer["target_speed"] - deer["speed"]))
             deer["x"] += deer["speed"] * math.cos(deer["heading"]) * seconds
             deer["y"] += deer["speed"] * math.sin(deer["heading"]) * seconds
+            # A turn needs up to 2 m. The deer walks along the edge until it faces inward.
+            inside = min(1.0, self._radius / max(math.hypot(deer["x"], deer["y"]), 1e-6))
+            deer["x"], deer["y"] = deer["x"] * inside, deer["y"] * inside
         return [(d["name"], d["x"], d["y"], DEER_Z_M, d["heading"]) for d in self.deer]
 
 

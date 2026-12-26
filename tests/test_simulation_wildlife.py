@@ -39,26 +39,27 @@ def test_scene_places_obstacles_and_free_moving_deer(wildlife):
     assert ET.tostring(scene(wildlife)[0]) == ET.tostring(world), "the same seed must give the same scene"
 
 
-def test_deer_wander_at_walking_pace_inside_the_area_and_around_obstacles(wildlife):
-    _, plan = scene(wildlife)
+@pytest.mark.parametrize("seed", [311, 162])  # 162: a deer meets an obstacle at the edge
+def test_deer_wander_at_walking_pace_inside_the_area_and_around_obstacles(wildlife, seed):
+    _, plan = scene(wildlife, seed)
     herd = wildlife.Herd(plan)
     start = {d["name"]: (d["x"], d["y"]) for d in plan["deer"]}
-    previous, paused, top = herd.step(0), 0, 0.0
+    previous, paused, top, farthest = herd.step(0), 0, 0.0, dict.fromkeys(start, 0.0)
     for _ in range(30 * 300):  # 5 simulated minutes at the session's 30 Hz
         poses = herd.step(1 / 30)
         for (name, x, y, z, _), (_, px, py, _, _) in zip(poses, previous):
             speed = math.hypot(x - px, y - py) * 30
             top = max(top, speed)
             paused += speed < 0.01
-            assert math.hypot(x, y) < plan["area_radius_m"] + 3, name + " left the area"
+            farthest[name] = max(farthest[name], math.dist((x, y), start[name]))
+            assert math.hypot(x, y) <= plan["area_radius_m"] + 1e-6, name + " left the area"
             for ox, oy, radius in plan["obstacles"]:
                 assert math.hypot(x - ox, y - oy) > radius + 1, name + " walked into an obstacle"
             assert z == wildlife.DEER_Z_M
         previous = poses
     assert top <= wildlife.WALK_SPEED_M_S[1] + 1e-6, f"faster than walking: {top:.2f} m/s"
     assert paused > 0, "deer never paused"
-    moved = [math.hypot(x - start[n][0], y - start[n][1]) for n, x, y, _, _ in previous]
-    assert min(moved) > 5, f"a deer barely moved: {min(moved):.1f} m"
+    assert min(farthest.values()) > 5, f"a deer barely moved: {farthest}"
 
 
 def test_wildlife_scenario_uses_the_scene_and_nvidia(monkeypatch):

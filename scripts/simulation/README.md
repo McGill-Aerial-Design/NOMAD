@@ -44,6 +44,7 @@ source. Rebuild after changing inputs; do not bypass mismatches or run `cmake --
 SITL uses ArduPilot Copter-4.7.3 with `patches/ardupilot-*.patch`. The build applies the patches,
 then restores the clean checkout. The manifest records the patch hashes. Each patch header
 says when to remove the patch.
+A build that is killed leaves the patches in the checkout. The next run then stops and prints the command that removes them.
 Builds remain in the owned workspace with a 10 GiB initial source/build ceiling.
 Harmonic 8.14+ supports the generated world's serial PostUpdate policy; a major
 Gazebo migration requires reviewing bindings/plugins rather than changing a version label.

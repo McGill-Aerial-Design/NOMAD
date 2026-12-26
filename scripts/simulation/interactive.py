@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Optional GUI-launched development session. Owns simulators, never reads MAVLink."""
+"""Optional GUI-launched development session. Owns simulators, reads MAVLink only for the first heartbeat."""
 
 import argparse
+import contextlib
 import hashlib
 import ipaddress
 import json
@@ -25,6 +26,8 @@ from rtp_relay import RtpRelay
 from wildlife import Herd
 from wildlife import publish as publish_herd
 
+HEARTBEAT = re.compile(rb"\xfd\x09.{5}\0\0\0|\xfe\x09.{3}\0", re.DOTALL)  # MAVLink 2 and 1, message 0
+
 
 def recipe(path):
     def unique(pairs):
@@ -39,6 +42,8 @@ def recipe(path):
         raise ValueError("Scenario exceeds 64 KiB")
     raw = path.read_bytes()
     value = json.loads(raw, object_pairs_hook=unique)
+    if not isinstance(value, dict):
+        raise ValueError("Scenario must be one JSON object")
     if (
         type(value.get("schema")) is not int
         or value["schema"] != 1
@@ -149,6 +154,34 @@ def port(kind):
     with socket.socket(socket.AF_INET, kind) as listener:
         listener.bind(("127.0.0.1", 0))
         return listener.getsockname()[1]
+
+
+def wait_for_heartbeat(tcp_port, deadline, running):
+    """Read the vehicle link until its first heartbeat. Mission Planner opens the port again after this."""
+    heard = b""
+    with socket.create_connection(("127.0.0.1", tcp_port), timeout=5) as link:
+        link.settimeout(0.1)
+        while running():
+            if time.monotonic() >= deadline:
+                raise TimeoutError("The vehicle sent no heartbeat before the startup deadline")
+            with contextlib.suppress(TimeoutError):
+                data = link.recv(4096)
+                if not data:
+                    raise ConnectionError("SITL closed its port before the first heartbeat; inspect sitl.log")
+                heard += data
+                if HEARTBEAT.search(heard):
+                    return True
+    return False
+
+
+def folder_bytes(path):
+    total = 0
+    for folder, _, names in os.walk(path):
+        for name in names:
+            # A simulator can remove its file at any time.
+            with contextlib.suppress(FileNotFoundError):
+                total += os.stat(os.path.join(folder, name)).st_size
+    return total
 
 
 def wait_for_gui(gui, rendered, deadline, parent_alive):
@@ -340,11 +373,15 @@ def main():
             node = Node(transport_options)
             if world["camera"]:
                 publisher = node.advertise("/nomad/simulation/rgb/enable_streaming", Boolean)
-        deadline, enabled = time.monotonic() + 90, False
-        while time.monotonic() < deadline and parent_alive():
+
+        def starting():
             for name, child in processes:
                 if child.poll() is not None:
                     raise RuntimeError(f"{name} exited during startup (code {child.returncode}); inspect {name}.log")
+            return parent_alive()
+
+        deadline, enabled = time.monotonic() + 90, False
+        while time.monotonic() < deadline and starting():
             listeners = subprocess.check_output(["ss", "-ltnp", "sport", "=", f":{tcp_port}"], text=True)
             if f"pid={ap.pid}," in listeners:
                 if world and world["camera"]:
@@ -362,6 +399,12 @@ def main():
             if stopping:
                 return
             raise TimeoutError("Simulator startup deadline; inspect logs and prerequisite build manifests")
+        try:
+            if not wait_for_heartbeat(tcp_port, deadline, starting):
+                return
+        except TimeoutError as error:
+            # Without data from the flight model, for example a Gazebo plugin that did not load, SITL waits silently.
+            raise TimeoutError(f"{error}; inspect {dynamics}.log") from None
         if world and not args.no_gui:
             gui_home = run / "gui-home"
             gui_home.mkdir()
@@ -431,7 +474,7 @@ def main():
             if relay and relay.stats["error"]:
                 raise RuntimeError("Video relay: " + str(relay.stats["error"]))
             if time.monotonic() >= next_size_check:
-                if sum(p.stat().st_size for p in run.rglob("*") if p.is_file()) > 1024**3:
+                if folder_bytes(run) > 1024**3:
                     raise RuntimeError("Session artifacts exceeded 1 GiB")
                 next_size_check = time.monotonic() + 5
             time.sleep(1 / 30 if herd else 0.1)
