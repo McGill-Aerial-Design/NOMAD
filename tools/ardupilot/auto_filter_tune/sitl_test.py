@@ -313,6 +313,22 @@ def verify_fail_restores(sitl):
     assert sitl.get("INS_HNTCH_ENABLE") == 0, "previous INS_HNTCH_ENABLE not restored"
 
 
+def restore_flown_step(sitl):
+    """The noise check can pass a flight that felt bad: AFT_ACTION=3 must bring back the filters from before it."""
+    for _flight in range(3):
+        sitl.fly_hover()
+        if sitl.saw("lpf step VERIFIED"):
+            break
+    sitl.wait_text("lpf step VERIFIED")
+    sitl.wait_text("prune step")
+    assert sitl.get("INS_GYRO_FILTER") > 41, "the low-pass step changed nothing"
+    sitl.set("AFT_ACTION", 3)
+    sitl.wait_text("restored")
+    assert sitl.get("INS_GYRO_FILTER") == 40, "the low-pass from before the flight is not back"
+    assert int(sitl.get("INS_HNTCH_HMNCS")) == 3, "the prune step that did not fly is still there"
+    assert sitl.get("INS_HNTCH_ENABLE") == 1, "a step that the pilot flew on with must stay"
+
+
 def no_esc_uses_fft(sitl):
     sitl.fly_hover(60)
     step = sitl.wait_text("notch step")
@@ -349,6 +365,7 @@ SCENARIOS = {
     ),
     "motor_imbalance": (motor_imbalance, {"SIM_ENGINE_FAIL": 1, "SIM_ENGINE_MUL": 0.8}),
     "verify_fail_restores": (verify_fail_restores, {}),
+    "restore_flown_step": (restore_flown_step, {"INS_GYRO_FILTER": 40}),
     "no_esc_uses_fft": (no_esc_uses_fft, {"SIM_ESC_TELEM": 0, "FFT_ENABLE": 1}),
     "short_hover_refused": (short_hover_refused, {}),
     "fast_gyro_rate": (fast_gyro_rate, {"INS_FAST_SAMPLE": 1, "INS_GYRO_RATE": 2, "FSTRATE_ENABLE": 1}),

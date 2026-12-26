@@ -33,7 +33,7 @@ local AFT_ENABLE = bind("ENABLE", 1, 0)
   // @Param: AFT_ACTION
   // @DisplayName: Auto Filter Tune ground action
   // @Description: Set while disarmed. Returns to 0 once handled.
-  // @Values: 0:None,1:Apply recommendation,2:Accept verified settings,3:Restore previous settings,4:Reset session
+  // @Values: 0:None,1:Apply recommendation,2:Accept verified settings,3:Restore the settings from before the last flight,4:Reset session
   // @User: Standard
 --]]
 local AFT_ACTION = bind("ACTION", 2, 0)
@@ -229,7 +229,9 @@ end
 ----------------------------------------------------------------------------------------------------
 -- Session persistence: phase, baseline metrics, recommendation and backup survive reboots.
 ----------------------------------------------------------------------------------------------------
-local session = { phase = "IDLE", base = {}, rec = {}, bak = {} }
+-- bak: the values from before the pending step. flown: those from before the last step that passed, until the
+-- next flight, so that the pilot can still take back filters that passed the noise check but felt wrong.
+local session = { phase = "IDLE", base = {}, rec = {}, bak = {}, flown = {} }
 
 local function save_session()
     local f = io.open(SESSION_FILE, "w")
@@ -246,6 +248,9 @@ local function save_session()
     end
     for _, e in ipairs(session.bak) do
         f:write(string.format("bak.%s=%.7g\n", e[1], e[2]))
+    end
+    for _, e in ipairs(session.flown) do
+        f:write(string.format("flown.%s=%.7g\n", e[1], e[2]))
     end
     f:close()
     return true
@@ -268,6 +273,8 @@ local function load_session()
             session.rec[#session.rec + 1] = { key, value }
         elseif kind == "bak" and value then
             session.bak[#session.bak + 1] = { key, value }
+        elseif kind == "flown" and value then
+            session.flown[#session.flown + 1] = { key, value }
         end
     end
     f:close()
@@ -710,17 +717,21 @@ local function changed_this_boot()
     reboot_at = nil
 end
 
-local function restore()
-    -- reverse order so ENABLE parameters (backed up first) are restored last
+local function restore(with_flown)
+    local old = {}
+    for _, list in ipairs(with_flown and { session.flown, session.bak } or { session.bak }) do
+        table.move(list, 1, #list, #old + 1, old)
+    end
+    -- reverse order so the oldest value wins and ENABLE parameters (backed up first) are restored last
     local ok = true
-    for i = #session.bak, 1, -1 do
-        local e = session.bak[i]
+    for i = #old, 1, -1 do
+        local e = old[i]
         if param:get(e[1]) ~= nil then
             ok = param:set_and_save(e[1], e[2]) and ok
         end
     end
-    say(ok and MAV_NOTICE or MAV_ERR, "restored %d previous values%s", #session.bak, ok and "" or " (SOME FAILED)")
-    session.bak, session.rec = {}, {}
+    say(ok and MAV_NOTICE or MAV_ERR, "restored %d previous values%s", #old, ok and "" or " (SOME FAILED)")
+    session.bak, session.rec, session.flown = {}, {}, {}
     changed_this_boot()
 end
 
@@ -873,7 +884,7 @@ local function plan_and_start(s)
 end
 
 local function reset_session()
-    session = { phase = "IDLE", base = {}, rec = {}, bak = {} }
+    session = { phase = "IDLE", base = {}, rec = {}, bak = {}, flown = {} }
     save_session()
 end
 
@@ -899,12 +910,17 @@ local function handle_action()
         save_session()
         say(MAV_NOTICE, "accepted; the next hover plans the next step")
     elseif action == 3 then
-        if #session.bak == 0 then
+        if #session.bak + #session.flown == 0 then
             say(MAV_WARN, "no backup to restore")
             return
         end
-        restore()
-        session.base[STAGE_FLAG[session.base.stage or 1]] = 1
+        -- the stage that the pilot rejects is the one that flew; a step planned after it was never tried
+        local stage = #session.flown > 0 and session.base.flown_stage or session.base.stage or 1
+        if stage < 3 then
+            session.base.prune_k = nil
+        end
+        restore(true)
+        session.base[STAGE_FLAG[stage]] = 1
         session.phase = "IDLE"
         save_session()
     elseif action == 4 then
@@ -971,6 +987,10 @@ local function finish_flight(verify_counts)
             say(MAV_WARN, "settings changed this boot: reboot before the verification flight")
             return
         end
+        if s.steady_s > 0 and #session.flown > 0 then  -- took off again with the step before this one: accepted
+            session.flown = {}
+            save_session()
+        end
         if short then
             say(MAV_WARN, "not verified: %s; hover again, or AFT_ACTION=3 restores", why)
             return
@@ -1007,7 +1027,8 @@ local function finish_flight(verify_counts)
             say(MAV_NOTICE, "AFT_ACTION=2 accept, 3 restore")
             return
         end
-        session.bak = {}
+        session.flown, session.bak = session.bak, {}
+        session.base.flown_stage = stage
         plan_and_start(s)  -- this flight is the next step's baseline
         return
     end
