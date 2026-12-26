@@ -704,6 +704,7 @@ local STAGE_NAME = { "notch", "lpf", "prune" }
 local STAGE_FLAG = { "notch_done", "lpf_done", "prune_done" }
 local applied_this_boot = false
 local reboot_at = nil
+local finish_tried = false
 
 local function changed_this_boot()
     applied_this_boot = true
@@ -727,6 +728,10 @@ end
 local function apply()
     if (session.phase ~= "PROPOSED" and session.phase ~= "PENDING") or #session.rec == 0 then
         say(MAV_WARN, "nothing to apply (phase %s)", session.phase)
+        return
+    end
+    if session.phase == "PENDING" and applied_this_boot then
+        say(MAV_WARN, "reboot first, then the notch step finishes by itself")
         return
     end
     for _, e in ipairs(session.rec) do
@@ -908,6 +913,10 @@ local function handle_action()
         session.phase = "IDLE"
         save_session()
     elseif action == 4 then
+        -- filters that no flight verified must not outlive the session that can restore them
+        if #session.bak > 0 and (session.phase == "PENDING" or session.phase == "VERIFY") then
+            restore()
+        end
         reset_session()
         say(MAV_NOTICE, "session reset")
     end
@@ -1070,16 +1079,22 @@ local function preflight_report()
 end
 
 local auth_id = arming:get_aux_auth_id()
-local auth_blocked = nil
+local auth_blocked = false
 
--- Arming stays blocked while new filters are saved but not loaded, so no flight runs on stale ones.
-local function update_arming_block(block)
+-- Arming stays blocked while new filters are saved but not loaded, so no flight runs on stale ones, and while a
+-- notch bank has only the firmware's defaults.
+local function update_arming_block()
+    local block = nil
+    if AFT_ENABLE:get() > 0 then
+        block = applied_this_boot and "AFT: reboot to load new filters"
+            or session.phase == "PENDING" and "AFT: notch not set up, AFT_ACTION=3 restores" or nil
+    end
     if auth_id == nil or block == auth_blocked then
         return
     end
     auth_blocked = block
     if block then
-        arming:set_aux_auth_failed(auth_id, "AFT: reboot to load new filters")
+        arming:set_aux_auth_failed(auth_id, block)
     else
         arming:set_aux_auth_passed(auth_id)
     end
@@ -1121,7 +1136,7 @@ local function update()
         preflight_report()
     end
     was_enabled = enabled
-    update_arming_block(enabled and applied_this_boot)
+    update_arming_block()
     if not enabled then
         m = nil
         return update, #outbox > 0 and 100 or 500
@@ -1139,8 +1154,10 @@ local function update()
     else
         handle_action()
         -- A notch bank enabled before the last reboot now exposes its settings: finish applying,
-        -- 5 s after boot so the GCS link is up to see the messages.
-        if session.phase == "PENDING" and not applied_this_boot and AFT_AUTO:get() >= 1 and now > 5000 then
+        -- 5 s after boot so the GCS link is up to see the messages. With AFT_AUTO=0 the AFT_ACTION=1 from before
+        -- the reboot was for the whole step.
+        if session.phase == "PENDING" and not applied_this_boot and not finish_tried and now > 5000 then
+            finish_tried = true
             apply()
         end
         auto_reboot(now)

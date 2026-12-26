@@ -40,6 +40,9 @@ above `AFT_TEMP_RISE`. A failed notch stage stops the tune, because its measurem
 After any other failure the next step is planned at once against the same baseline, without another hover.
 `AFT_LPF_MAX=0` (auto) caps the low-pass at the notch FREQ; set a value in Hz to go higher, or -1 to skip the stage.
 
+A step that enables a notch bank needs two reboots: after the first, the script writes the rest by itself, also with
+`AFT_AUTO=0`. Arming is blocked until then, and `AFT_ACTION=4` first restores a step that no flight verified.
+
 The order matters. The low-pass is most of the delay the gyro filters add (40 → 150 Hz is about 15° less lag
 at 10 Hz; halving a notch's width saves about 1–2°), and pruning before it is raised judges harmonics that the
 low cutoff is still hiding. Notch width is therefore not stepped: narrowing changes the residual less than the
@@ -142,6 +145,7 @@ python3 tools/ardupilot/auto_filter_tune/sitl_test.py --ardupilot ~/ardupilot
 |---|---|
 | `auto_full` | Hover only until DONE (≤ 8 flights): ESC per-motor notches, FREQ from mean hover RPM, low-pass raised to FREQ, pruning keeps exactly SITL's 1st+2nd harmonics |
 | `manual_mode_waits` | `AFT_AUTO=0`: proposal only, filters unchanged |
+| `manual_notch_finishes` | `AFT_AUTO=0`, `AFT_ACTION=1`: the notch step finishes after the reboot, and `AFT_ACTION=4` turns the unflown notch off again |
 | `esc_fft_harmonic` | FFT peak matched to the motor harmonics (SITL's equal harmonics can put it between two), no second bank |
 | `frame_resonance` | 120 Hz tone: FFT-driven second bank proposed |
 | `motor_imbalance` | Motor 1 at 80 % PWM: refused, filters unchanged |
