@@ -247,6 +247,37 @@ internal static partial class VideoLifetimeTests
                 Check(Tinted(0), "A depth frame of the shown image drew no tint");
                 Check(!Tinted(.6), "A depth frame 0.6 s older than the shown image drew a tint");
 
+                // Depth frames that always come too late: the status line and the button say why there is no tint.
+                SetField(GetField<VideoSession>(player, "_session"), "_depthEnabled", true);
+                void Call(string method, params object[] arguments) =>
+                    typeof(EmbeddedVideoPlayer).GetMethod(method, Private).Invoke(player, arguments);
+                (string Line, string Tip) DepthFrames(int count, double olderSeconds)
+                {
+                    for (int index = 0; index < count; index++)
+                    {
+                        Call("ApplyDepth", new VideoDepthSample(grid, null, frame.Image.Size, frame.Generation,
+                            frame.ReceivedTicks - (long)(olderSeconds * Stopwatch.Frequency), null));
+                    }
+                    Call("UpdateVisionStatus");
+                    return (GetField<System.Windows.Controls.TextBlock>(player, "_lblVisionStatus").Text,
+                        (string)player.VideoControls.DepthMapButton.ToolTip);
+                }
+                const string slow = "Depth is 600 ms behind the video: too slow to show the overlay";
+                var once = DepthFrames(2, .6);
+                Check(!once.Line.Contains("too slow") && !once.Tip.Contains("too slow"),
+                    "Two late depth frames already read as slow depth: " + once);
+                var late = DepthFrames(1, .6);
+                Check(late.Line.StartsWith(slow) && late.Tip.StartsWith(slow),
+                    "Nothing says why there is no depth tint: " + late);
+                var inTime = DepthFrames(1, .1);
+                Check(!inTime.Line.Contains("too slow") && !inTime.Tip.Contains("too slow"),
+                    "Depth comes in time again, and the text says: " + inTime);
+                DepthFrames(3, .6);
+                SetField(player, "_showDepthMap", false);
+                var hidden = DepthFrames(0, 0);
+                Check(!hidden.Line.Contains("too slow"), "The text stays after the overlay is hidden: " + hidden);
+                SetField(GetField<VideoSession>(player, "_session"), "_depthEnabled", false);
+
                 // The snapshot result stays readable over the next frames.
                 string folder = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "NOMAD-snapshot-" + Guid.NewGuid());
                 System.IO.Directory.CreateDirectory(folder);

@@ -86,7 +86,7 @@ namespace NOMAD.MissionPlanner
             // The frame pass does this too, but not while the video is stopped.
             if (!enabled) { PositionStream.Release(this); }
             _lastScan = null; _lastDepth = null; _depthRefusal = null; _lastSent = null; _nearerWaits = false;
-            _scanIntervals.Clear(); _lastDepthCaptured = 0; _scanSeconds = double.NaN;
+            _scanIntervals.Clear(); _lastDepthCaptured = 0; _scanSeconds = double.NaN; _lateTints = 0;
             lock (_visionGate) { RecordTrackingEvent(enabled ? "depth-enabled" : "depth-disabled"); }
             UpdateVisionStatus();
         }
@@ -172,6 +172,7 @@ namespace NOMAD.MissionPlanner
             _lastDepth = depth;
             long captured = CaptureTicks(depth.ReceivedTicks);
             MeasureScanInterval(captured);
+            NoteTint(depth);
             // A depth frame carries the pose of its own capture time, so a late (CPU) frame still places its points
             // right. It is applied while its link and aircraft are current and it is at most DepthAliveSeconds old,
             // the age at which the obstacle output stops. Fly follow has its own 1 s obstacle age limit.
@@ -362,6 +363,8 @@ namespace NOMAD.MissionPlanner
 
         private const string DepthHelp = "Estimate obstacle distances from this camera with the built-in depth model " +
             "and send them to ArduPilot proximity while NOMAD does not command the aircraft.";
+        private const string DepthMapHelp = "Show relative depth over the video: red is nearest in view, blue is " +
+            "farthest. Turn on Depth first.";
         private const string FlyFollowHelp = "Fly the aircraft to keep the standoff from the gimbal-tracked ground " +
             "target. Arm and select GUIDED in Mission Planner first; any mode change or loss stops it.";
         private const string GoToHelp = "NOMAD flies the aircraft to the map point around mapped obstacles in the " +
@@ -398,6 +401,8 @@ namespace NOMAD.MissionPlanner
             if (!depthOn) { _showDepthMap = false; }
             VideoControls.DepthMapButton.IsEnabled = depthOn;
             System.Windows.Controls.ToolTipService.SetShowOnDisabled(VideoControls.DepthMapButton, true);
+            VideoControls.DepthMapButton.ToolTip = SlowDepthOverlay == null ? DepthMapHelp :
+                SlowDepthOverlay + "\n\n" + DepthMapHelp;
             VideoControls.DepthMapCaption.Text = _showDepthMap ? "Hide depth overlay" : "Depth overlay";
             AutomationProperties.SetName(VideoControls.DepthMapButton, VideoControls.DepthMapCaption.Text);
             bool goingTo = _goTo?.Active == true, following = _flightFollow?.Active == true || goingTo;
@@ -464,6 +469,24 @@ namespace NOMAD.MissionPlanner
             if (_tint == null) { return; }
             DrawCells(graphics, _tint, VideoGeometry.ImageRectangle(frame.Image.Size, surface.Viewport),
                 Media.BitmapScalingMode.Linear);
+        }
+
+        // Depth frames in a row that came when the video was already too far past their image to draw a tint.
+        private int _lateTints;
+        private double _tintLateSeconds;
+        private const int LateTints = 3;
+
+        // Null: the overlay is off, or its depth frames come in time.
+        private string SlowDepthOverlay => !_showDepthMap || _lateTints < LateTints ? null : "Depth is " +
+            Math.Round(_tintLateSeconds * 1000) + " ms behind the video: too slow to show the overlay. " +
+            "Obstacle scans do not need it.";
+
+        private void NoteTint(VideoDepthSample depth)
+        {
+            var frame = _displayedVideoFrame;
+            if (frame == null || depth.Generation != _session.Generation) { return; }
+            _tintLateSeconds = (frame.ReceivedTicks - depth.ReceivedTicks) / (double)Stopwatch.Frequency;
+            _lateTints = _tintLateSeconds > DepthTintSeconds ? _lateTints + 1 : 0;
         }
 
         private VideoDepthSample _tintDepth;

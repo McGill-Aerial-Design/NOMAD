@@ -581,6 +581,8 @@ Fly follow does not start on CPU depth (see [Fly follow preflight](#fly-follow-p
 **More** → **Depth overlay** shows relative depth as a tint. Red is nearest in view and blue is farthest.
 The colours are scaled again for each depth frame, so they do not show a distance in metres.
 The tint shows only when its depth frame is within 150 ms of the shown image.
+Depth on a CPU is slower than that, so it shows no tint. The status line and the button's tooltip then say
+"too slow to show the overlay" with the time. The obstacle scans go on.
 
 ### How depth becomes obstacle distance
 
