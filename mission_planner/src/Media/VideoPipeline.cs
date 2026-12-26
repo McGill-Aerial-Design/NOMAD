@@ -7,13 +7,15 @@ namespace NOMAD.MissionPlanner
 {
     internal static class VideoPipeline
     {
-        // Viewers of one source share a receiver. A device path is case-insensitive; an RTSP path is not.
+        // Viewers of one source share a receiver. A device path is case-insensitive; an RTSP path is not. Two multicast
+        // groups can use one port.
         internal static string ShareKey(VideoInputProfile input)
         {
             if (input == null) { return null; }
             if (input.SourceType == "Camera") { return "camera:" + input.CaptureDevicePath.ToUpperInvariant(); }
             return input.Url.StartsWith("udp://", StringComparison.OrdinalIgnoreCase)
-                ? "udp:" + VideoStreamAddress.UdpPort(input.Url) : "rtsp:" + input.Url;
+                ? "udp:" + VideoStreamAddress.UdpPort(input.Url) + VideoStreamAddress.UdpGroup(input.Url)
+                : "rtsp:" + input.Url;
         }
 
         internal static string Build(VideoInputProfile input)
@@ -29,7 +31,7 @@ namespace NOMAD.MissionPlanner
             else if (input.Url.StartsWith("udp://", StringComparison.OrdinalIgnoreCase))
             {
                 source = $"udpsrc port={VideoStreamAddress.UdpPort(input.Url)}" +
-                    VideoStreamAddress.UdpLoopbackBind(input.Url) + " buffer-size=90000 ! " +
+                    VideoStreamAddress.UdpBind(input.Url) + " buffer-size=90000 ! " +
                     "application/x-rtp,media=(string)video,clock-rate=(int)90000,encoding-name=(string)H264 ! ";
             }
             else

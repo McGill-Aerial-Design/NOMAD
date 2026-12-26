@@ -57,6 +57,8 @@ namespace NOMAD.MissionPlanner
         // Tunables
         // ============================================================
         private const int STREAM_HZ = 20;
+        private const float MAX_STREAM_SECONDS = .2f; // After a stall, the target must not jump.
+        private long _lastStreamTick = GimbalController.Ticks();
         private const float STICK_DEADZONE = 0.06f;
 
         // ============================================================
@@ -340,7 +342,10 @@ namespace NOMAD.MissionPlanner
         private readonly GimbalInputState _gimbalInput = new GimbalInputState(GimbalController.EndStick);
         private void OnStreamTick(object sender, EventArgs e)
         {
-            float dt = 1f / STREAM_HZ;
+            // A WinForms timer of 50 ms fires each 62 ms or later.
+            long now = GimbalController.Ticks();
+            float dt = Math.Min((now - _lastStreamTick) / (float)System.Diagnostics.Stopwatch.Frequency, MAX_STREAM_SECONDS);
+            _lastStreamTick = now;
             float sx = GimbalCommand.ApplyDeadzone(_stickX, STICK_DEADZONE);
             float sy = GimbalCommand.ApplyDeadzone(_stickY, STICK_DEADZONE);
 

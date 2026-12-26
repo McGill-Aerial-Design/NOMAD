@@ -73,13 +73,19 @@ internal static partial class VideoLifetimeTests
         {
             { "udp://127.0.0.1:6001", " address=127.0.0.1" }, { "udp://localhost:6001", " address=127.0.0.1" },
             { "udp://[::1]:6003", " address=::1" }, { "udp://@:6500", "" }, { "udp://video.invalid:6002", "" },
-            { "udp://192.168.1.5:5600", "" }, { "udp://1", "" }
+            { "udp://192.168.1.5:5600", "" }, { "udp://1", "" },
+            // The receiver joins the group. Without this it gets no frames.
+            { "udp://239.1.2.3:5600", " address=239.1.2.3" }, { "udp://@224.0.0.9:5600", " address=224.0.0.9" },
+            { "udp://[ff15::9]:5600", " address=ff15::9" }, { "udp://223.1.2.3:5600", "" }, { "udp://240.1.2.3:5600", "" }
         })
         {
-            Check(VideoStreamAddress.UdpLoopbackBind(bind.Key) == bind.Value &&
+            Check(VideoStreamAddress.UdpBind(bind.Key) == bind.Value &&
                 EmbeddedPipeline(bind.Key).Contains(bind.Value + " buffer-size="),
                 "UDP receiver bind address was wrong for " + bind.Key);
         }
+        string Key(string url) => VideoPipeline.ShareKey(new VideoInputProfile { Url = url });
+        Check(Key("udp://239.1.2.3:5600") != Key("udp://239.1.2.4:5600") && Key("udp://239.1.2.3:5600") != Key("udp://@:5600") &&
+            Key("udp://127.0.0.1:5600") == Key("udp://@:5600"), "Two multicast groups on one port share one receiver.");
         foreach (string invalid in new[] { "udp://", "udp://0", "udp://65536", "udp://-1", "udp://@:bad",
             "udp://video.invalid", "udp://video.invalid:0", "udp://video.invalid:6000/path",
             "udp://video.invalid:6000?option=ignored", "udp://video.invalid:6000#ignored", "udp://6000\n" })

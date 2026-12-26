@@ -74,7 +74,7 @@ internal static partial class TeamTests
         var recorder = new FlightRecorder();
         recorder.Update(Sample(0, armed: false), Aircraft());
         Check(!recorder.Recording && FlightLog.List().Count == 0, "A disarmed aircraft made a record");
-        Fly(recorder, 1, 21); Fly(recorder, 22, 41, "RTL");
+        Fly(recorder, 1, 21); Fly(recorder, 22, 31, "Auto RTL"); Fly(recorder, 32, 41, "RTL");
         recorder.Update(Sample(45, armed: false), Aircraft());
         recorder.Update(Sample(50), Aircraft()); // Armed again: the same flight.
         recorder.Update(Sample(110), Aircraft()); // The computer was asleep.
@@ -86,7 +86,7 @@ internal static partial class TeamTests
             "The flight did not close");
         Check(record.Start == Noon.AddSeconds(1) && record.End == Noon.AddSeconds(111) && record.ArmedSeconds == 50 && record.MaxAltitudeM == 110,
             "Flight times are wrong: " + record.ArmedSeconds + " s armed, end " + record.End);
-        Check(string.Join("|", record.Modes) == "00:00 Loiter|00:21 RTL|00:49 Loiter", "Modes are wrong: " + string.Join("|", record.Modes));
+        Check(string.Join("|", record.Modes) == "00:00 Loiter|00:21 Auto RTL|00:31 RTL|00:49 Loiter", "Modes are wrong: " + string.Join("|", record.Modes));
         string profile = File.ReadAllText(Path.Combine(item.Folder, FlightLog.ProfileFile));
         Check(profile.Contains("MegaQuad V1") && !profile.Contains("w0rd"), "The flight profile is wrong or has a password");
         Directory.Delete(item.Folder, true);

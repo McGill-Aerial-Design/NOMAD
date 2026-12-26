@@ -563,22 +563,29 @@ internal static partial class PluginUiTests
                 (bool)pad.GetType().GetProperty("HorizontalInverted", Hidden).GetValue(pad),
                 "Gimbal screen pad labels did not reflect the aircraft axis mapping.");
             var tick = type.GetMethod("OnStreamTick", Hidden);
-            tick.Invoke(window, new object[] { null, EventArgs.Empty });
+            long now = System.Diagnostics.Stopwatch.GetTimestamp();
+            GimbalController.Ticks = () => now;
+            void Tick(double seconds)
+            {
+                now += (long)(seconds * System.Diagnostics.Stopwatch.Frequency);
+                tick.Invoke(window, new object[] { null, EventArgs.Empty });
+            }
+            Tick(.05);
             type.GetField("_stickX", Hidden).SetValue(window, .5f);
             type.GetField("_stickY", Hidden).SetValue(window, .25f);
-            tick.Invoke(window, new object[] { null, EventArgs.Empty });
+            Tick(.05);
             string status = ((System.Windows.Controls.TextBlock)type.GetField("_lblStatus", Hidden).GetValue(window)).Text;
             string Text(string field) => ((System.Windows.Controls.TextBlock)type.GetField(field, Hidden).GetValue(window)).Text;
             Check(float.IsNaN(GimbalController.TargetRollDeg) && status.Contains("MAVLink Tgt"),
                 "The pad changed the angles in RC mode, or gave no reason: '" + status + "'.");
             Check(GimbalController.SetModeAsync(MountMode.MavlinkTargeting).Wait(2000), "The mode request did not end.");
-            tick.Invoke(window, new object[] { null, EventArgs.Empty });
+            Tick(.05);
             Check(GimbalController.LastSubmittedPose == null && Text("_lblPitch") == "Pitch: —" && Text("_lblYaw") == "Yaw: —" &&
                 Text("_lblTarget") == GimbalController.UnknownAngle && Text("_lblStatus") == GimbalController.UnknownAngle,
                 "The pad moved from an angle that NOMAD did not send, or the window does not show that it is not known: '" +
                 Text("_lblPitch") + "', '" + Text("_lblTarget") + "', '" + Text("_lblStatus") + "'.");
             Check(GimbalController.RequestScreenTargetAsync(0, 0, 0).Wait(2000), "Center did not end.");
-            tick.Invoke(window, new object[] { null, EventArgs.Empty });
+            Tick(.05);
             Check(SpinWait.SpinUntil(() => GimbalController.LastSubmittedPose?.Roll < 0, 2000), "The pad sent no target: " +
                 GimbalController.LastCommandStatus);
             Check(Math.Abs(GimbalController.TargetRollDeg + 1.5f) < .001f &&
@@ -590,37 +597,42 @@ internal static partial class PluginUiTests
             var inflight = typeof(GimbalController).GetField("_inflight", BindingFlags.Static | BindingFlags.NonPublic);
             void Idle() => Check(SpinWait.SpinUntil(() => (int)inflight.GetValue(null) == 0, 5000), "The pad command did not end.");
             Idle();
+            // The angle follows the time, not the number of ticks. A stall counts as 0.2 s.
+            foreach (var (seconds, total) in new[] { (.0625, 3.375f), (3, 9.375f) })
+            {
+                Tick(seconds); Idle();
+                Check(Math.Abs(GimbalController.TargetRollDeg + total) < .01f, "After " + seconds +
+                    " s more, the pad set " + -GimbalController.TargetRollDeg + " deg and not " + total + " deg.");
+            }
             GimbalController.EndInput();
             float roll = GimbalController.TargetRollDeg;
-            tick.Invoke(window, new object[] { null, EventArgs.Empty });
+            Tick(.05);
             Check(GimbalController.TargetRollDeg == roll, "The held pad moved the gimbal again after a payload took it.");
             type.GetField("_stickX", Hidden).SetValue(window, 0f); type.GetField("_stickY", Hidden).SetValue(window, 0f);
-            tick.Invoke(window, new object[] { null, EventArgs.Empty });
+            Tick(.05);
             type.GetField("_stickX", Hidden).SetValue(window, .5f);
-            tick.Invoke(window, new object[] { null, EventArgs.Empty });
+            Tick(.05);
             Idle();
             Check(GimbalController.TargetRollDeg < roll, "The pad does not move the gimbal after its center.");
             // The first sample cannot go out while the test holds the output lock, so the next one waits.
             object gate = typeof(OutputController).GetField("Gate", BindingFlags.Static | BindingFlags.NonPublic).GetValue(null);
             var waiting = typeof(GimbalController).GetField("_waiting", BindingFlags.Static | BindingFlags.NonPublic);
-            long now = System.Diagnostics.Stopwatch.GetTimestamp();
-            GimbalController.Ticks = () => now;
             foreach (string end in new[] { "release of the pad", "close of the window" })
             {
                 Idle();
                 lock (gate)
                 {
                     type.GetField("_stickX", Hidden).SetValue(window, 0f);
-                    tick.Invoke(window, new object[] { null, EventArgs.Empty });
+                    Tick(.05);
                     type.GetField("_stickX", Hidden).SetValue(window, .5f);
-                    tick.Invoke(window, new object[] { null, EventArgs.Empty });
-                    tick.Invoke(window, new object[] { null, EventArgs.Empty });
+                    Tick(.05);
+                    Tick(.05);
                     Check(waiting.GetValue(null) != null, "No pad movement waits before the " + end + ".");
                     if (end.StartsWith("close")) { window.Close(); }
                     else
                     {
                         type.GetField("_stickX", Hidden).SetValue(window, 0f);
-                        tick.Invoke(window, new object[] { null, EventArgs.Empty });
+                        Tick(.05);
                     }
                     Check(waiting.GetValue(null) == null, "A pad movement still waits after the " + end + ".");
                 }
