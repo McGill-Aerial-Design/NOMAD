@@ -29,6 +29,17 @@ for source in sources sources/ardupilot{,/.git} sources/ardupilot_gazebo{,/.git}
     }
 done
 
+fail() { echo "$1" >&2; exit 1; }
+
+require_clean() {
+    local name=$1 directory=$2 changes
+    changes=$(git -C "$directory" status --porcelain)
+    [[ -z "$changes" ]] || fail "Source has local changes: $name
+$(head -n 10 <<< "$changes")
+A build that stopped halfway leaves its patches here. This command drops all changes in the source:
+  git -C '$directory' checkout -- . && git -C '$directory' clean -fd"
+}
+
 checkout() {
     local name=$1 url=$2 revision=$3
     local directory="$sim_root/sources/$name"
@@ -39,16 +50,15 @@ checkout() {
             git -C "$directory" remote add origin "$url"
         fi
         [[ $(git -C "$directory" remote get-url origin) = "$url" ]] || exit 1
-        [[ -z $(git -C "$directory" status --porcelain) ]] || {
-            echo "Source has local changes: $name" >&2; exit 1;
-        }
+        require_clean "$name" "$directory"
         if ! git -C "$directory" cat-file -e "$revision^{commit}" 2>/dev/null; then
             git -C "$directory" fetch --depth=1 origin "$revision"
         fi
         git -C "$directory" checkout -q --detach "$revision"
     fi
-    [[ $(git -C "$directory" rev-parse HEAD) = "$revision" ]] || exit 1
-    [[ -z $(git -C "$directory" status --porcelain) ]] || exit 1
+    [[ $(git -C "$directory" rev-parse HEAD) = "$revision" ]] ||
+        fail "Source is not at its pinned revision: $name. Run prepare_linux.sh '$sim_root' --prepare"
+    require_clean "$name" "$directory"
     printf '%s %s\n' "$name" "$revision"
 }
 

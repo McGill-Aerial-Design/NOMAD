@@ -66,6 +66,14 @@ def test_bad_launch_fields(launcher, tmp_path, extra):
         launcher[0].recipe(path)
 
 
+@pytest.mark.parametrize("text", ["[]", "null", '"sitl"', "1"])
+def test_scenario_must_be_an_object(launcher, tmp_path, text):
+    path = tmp_path / "scenario.json"
+    path.write_text(text)
+    with pytest.raises(ValueError, match="one JSON object"):
+        launcher[0].recipe(path)
+
+
 def test_renderer_adapter_is_optional_and_configurable(launcher, tmp_path):
     path = tmp_path / "custom.json"
     data = {"schema": 1, "name": "Custom GPU", "backend": "gazebo", "frame": "JSON:127.0.0.1"}
@@ -298,6 +306,65 @@ def test_generated_natural_scene_uses_paths_with_spaces(launcher, tmp_path, monk
     assert "<gz:policies>" in Path(info["world"]).read_text()
     assert tree.findtext(".//visual/geometry/mesh/uri") == (run / "ground.obj").resolve().as_posix()
     assert tree.findtext(".//albedo_map") == texture.resolve().as_posix()
+
+
+MAVLINK_2 = "fd09000000010100000000000000020359010382c2"
+MAVLINK_1 = "fe0900010100000000000203590103aabb"
+
+
+@pytest.mark.parametrize("frame", [MAVLINK_2, MAVLINK_1])
+def test_heartbeat_readiness_reads_a_split_frame(launcher, frame):
+    import socket
+    import threading
+    import time
+
+    frame, passes = bytes.fromhex(frame), []
+    with socket.create_server(("127.0.0.1", 0)) as server:
+
+        def vehicle():
+            client, _ = server.accept()
+            with client:
+                client.sendall(b"boot text " + frame[:5])
+                while len(passes) < 4:
+                    time.sleep(0.01)
+                client.sendall(frame[5:])
+                client.recv(1)
+
+        thread = threading.Thread(target=vehicle, daemon=True)
+        thread.start()
+        running = lambda: passes.append(1) or True  # noqa: E731
+        assert launcher[0].wait_for_heartbeat(server.getsockname()[1], time.monotonic() + 5, running)
+        assert len(passes) >= 4, "half a frame is not a heartbeat"
+        thread.join(5)
+        assert not thread.is_alive(), "the port must be free for Mission Planner"
+
+
+def test_no_heartbeat_is_not_ready(launcher):
+    import socket
+    import time
+
+    wait = launcher[0].wait_for_heartbeat
+    with socket.create_server(("127.0.0.1", 0)) as server:  # it accepts, and sends nothing, as SITL without a model
+        port = server.getsockname()[1]
+        with pytest.raises(TimeoutError, match="no heartbeat"):
+            wait(port, time.monotonic() + 0.2, lambda: True)
+        assert not wait(port, time.monotonic() + 5, lambda: False)
+
+
+def test_size_check_skips_a_file_that_is_gone(launcher, tmp_path, monkeypatch):
+    interactive, _ = launcher
+    (tmp_path / "logs").mkdir()
+    for name in ("kept.log", "logs/kept.log", "gone.log"):
+        (tmp_path / name).write_bytes(b"x" * 100)
+    stat = interactive.os.stat
+
+    def removed(path, *args, **kwargs):
+        if str(path).endswith("gone.log"):
+            Path(path).unlink(missing_ok=True)
+        return stat(path, *args, **kwargs)
+
+    monkeypatch.setattr(interactive.os, "stat", removed)
+    assert interactive.folder_bytes(tmp_path) == 200
 
 
 def test_gui_readiness_requires_render_signal_and_live_process(launcher):

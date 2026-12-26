@@ -90,6 +90,37 @@ def test_linux_prepare_accepts_contained_source_link(tmp_path):
     assert "Source path escapes" not in result.stderr
 
 
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux sources")
+@pytest.mark.parametrize(
+    "revision, changes, expected",
+    [
+        ("d9c5097c3d8333435712ffed86bca8ce00c4bb46", " M libraries/changed.cpp", "changed.cpp"),
+        ("0" * 40, "", "not at its pinned revision: ardupilot"),
+    ],
+)
+def test_linux_check_says_what_is_wrong_and_how_to_restore_it(tmp_path, revision, changes, expected):
+    workspace, commands = tmp_path / "owned workspace", tmp_path / "commands"
+    workspace.mkdir()
+    commands.mkdir()
+    (workspace / ".nomad-simulation-owned").write_text("NOMAD simulation sources v1\n")
+    git = commands / "git"
+    git.write_text(
+        f'#!/usr/bin/env bash\ncase "$*" in *rev-parse*) echo {revision};; *status*) echo "{changes}";; esac\n'
+    )
+    git.chmod(0o755)
+    script = Path(__file__).resolve().parents[1] / "scripts/simulation/prepare_linux.sh"
+    result = subprocess.run(
+        ["bash", str(script), str(workspace), "--check"],
+        env=dict(os.environ, PATH=str(commands) + os.pathsep + os.defpath),
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+    assert result.returncode == 1 and expected in result.stderr, result.stdout + result.stderr
+    command = f"git -C '{workspace}/sources/ardupilot' checkout -- ." if changes else f"'{workspace}' --prepare"
+    assert command in result.stderr
+
+
 @pytest.fixture
 def linux_build(tmp_path):
     scripts, commands, workspace = (tmp_path / name for name in ("scripts", "commands", "owned workspace"))
@@ -190,6 +221,26 @@ def test_linux_build_accepts_contained_output_links_and_canonical_workspace(linu
     assert result.returncode == 91, result.stdout + result.stderr
     assert "Fixture reached cmake" in result.stdout
     assert "Build output escapes" not in result.stderr
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux build")
+@pytest.mark.parametrize("pip_works", [False, True])
+def test_linux_build_makes_a_new_venv_when_pip_is_missing(linux_build, pip_works):
+    script, workspace, environment = linux_build
+    interpreter = workspace / "python/bin/python"
+    interpreter.parent.mkdir(parents=True)
+    interpreter.write_text(
+        f'#!/usr/bin/env bash\n[[ "$*" = "-m pip --version" ]] && exit {int(not pip_works)}; exit 94\n'
+    )
+    python = script.parent.parent / "commands/python3"
+    python.write_text('#!/usr/bin/env bash\necho "Fixture: $*"; exit 95\n')
+    for path in (interpreter, python):
+        path.chmod(0o755)
+    result = subprocess.run(
+        ["bash", str(script), str(workspace), "ardupilot"], env=environment, capture_output=True, text=True, timeout=10
+    )
+    assert result.returncode == (94 if pip_works else 95), result.stdout + result.stderr
+    assert (f"Fixture: -m venv --clear {workspace}/python" in result.stdout) != pip_works
 
 
 @pytest.mark.parametrize("rate", [True, 0, 500, 400.0])

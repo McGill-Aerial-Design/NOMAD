@@ -24,8 +24,9 @@ unset PYTHONPATH
 export PIP_CACHE_DIR="$sim_root/cache/pip"
 case "$target" in
     ardupilot)
-        if [[ ! -x "$sim_root/python/bin/python" ]]; then
-            python3 -m venv "$sim_root/python"
+        # Without python3-venv the first try leaves a folder with Python and no pip.
+        if ! "$sim_root/python/bin/python" -m pip --version > /dev/null 2>&1; then
+            python3 -m venv --clear "$sim_root/python"
         fi
         "$sim_root/python/bin/python" -m pip install --disable-pip-version-check setuptools==75.3.2 wheel==0.45.1
         "$sim_root/python/bin/python" -m pip install --disable-pip-version-check --no-build-isolation \
