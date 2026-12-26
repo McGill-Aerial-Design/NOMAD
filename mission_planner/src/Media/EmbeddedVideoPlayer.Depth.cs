@@ -222,7 +222,7 @@ namespace NOMAD.MissionPlanner
                 }
                 else
                 {
-                    _depthRefusal = "the obstacle memory needs HOME within 900 m of the aircraft";
+                    _depthRefusal = "the obstacle memory needs a HOME position";
                 }
             }
             _flightFollow.ObstacleGap = _depthRefusal;
