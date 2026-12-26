@@ -318,6 +318,9 @@ internal static partial class TeamTests
         Check(refused.Contains("exceeds the limit"), "The reason of the server was hidden: " + refused);
         string denied = TeamRepository.Explain(new GitResult { ExitCode = 128, Error = "fatal: unable to access 'https://github.com/a/b/': The requested URL returned error: 403" });
         Check(denied.Contains("ask for access"), "A missing right was not explained: " + denied);
+        // Newer Git versions say this in place of "could not read Username".
+        string signIn = TeamRepository.Explain(new GitResult { ExitCode = 128, Error = "fatal: unable to get password from user" });
+        Check(signIn.Contains("not signed in"), "A missing sign-in was not explained: " + signIn);
     }
 
     // A server that shows its repository only after a sign-in, as GitHub does for a private one.
