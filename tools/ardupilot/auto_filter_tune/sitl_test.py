@@ -277,6 +277,23 @@ def manual_mode_waits(sitl):
     assert sitl.get("INS_HNTCH_ENABLE") == 0, "manual mode must not change filters by itself"
 
 
+def manual_notch_finishes(sitl):
+    """One AFT_ACTION=1 is one step: the notch may not stay on with ArduPilot's defaults after the reboot."""
+    sitl.set("AFT_AUTO", 0)
+    sitl.fly_hover()
+    sitl.wait_text("set AFT_ACTION=1")
+    sitl.set("AFT_ACTION", 1)
+    sitl.wait_text("notch bank enabled")
+    sitl.reboot()
+    sitl.wait_text("values: reboot")
+    assert sitl.get("INS_HNTCH_MODE") == 3, "the notch still has the defaults of ArduPilot"
+    assert not sitl.command(mavutil.mavlink.MAV_CMD_COMPONENT_ARM_DISARM, 1), "armed with filters that are not loaded"
+    sitl.reboot()
+    sitl.set("AFT_ACTION", 4)
+    sitl.wait_text("session reset")
+    assert sitl.get("INS_HNTCH_ENABLE") == 0, "a reset left the notch on that no flight verified"
+
+
 def esc_fft_harmonic(sitl):
     """SITL's motor harmonics are equally strong, so roll and pitch can peak on different ones and the
     energy-weighted FFT_FREQ_HOVER lands between them: either way it is motor noise, not a resonance."""
@@ -341,6 +358,7 @@ def short_hover_refused(sitl):
 SCENARIOS = {
     "auto_full": (auto_full, {"INS_GYRO_FILTER": 40}),
     "manual_mode_waits": (manual_mode_waits, {}),
+    "manual_notch_finishes": (manual_notch_finishes, {}),
     "esc_fft_harmonic": (esc_fft_harmonic, {"FFT_ENABLE": 1}),
     # Lua sees only the FFT's dominant hover peak, so the resonance must out-weigh the motor noise here.
     "frame_resonance": (
